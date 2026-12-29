@@ -1,0 +1,520 @@
+import Foundation
+import Observation
+
+enum DictationLanguage: String, CaseIterable, Identifiable, Codable {
+    case auto = "auto"
+    case fr = "fr"
+    case en = "en"
+    case es = "es"
+    case de = "de"
+    case it = "it"
+    case pt = "pt"
+
+    var id: String { rawValue }
+
+    var shortLabel: String {
+        switch self {
+        case .auto: return L10n.tr("lang.auto.short")
+        case .fr: return "FR"
+        case .en: return "EN"
+        case .es: return "ES"
+        case .de: return "DE"
+        case .it: return "IT"
+        case .pt: return "PT"
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .auto: return L10n.tr("lang.auto")
+        case .fr: return "Français"
+        case .en: return "English"
+        case .es: return "Español"
+        case .de: return "Deutsch"
+        case .it: return "Italiano"
+        case .pt: return "Português"
+        }
+    }
+
+    var modelPackName: String? {
+        switch self {
+        case .auto: return nil
+        case .fr, .de: return "fr-de"
+        case .en, .es, .it, .pt: return "en-es-it-pt"
+        }
+    }
+
+    static var meetingLanguages: [DictationLanguage] {
+        [.fr, .en, .es, .de, .it, .pt]
+    }
+
+    static func modelPack(forResolvedCode code: String) -> String {
+        switch code.lowercased() {
+        case "fr", "de": return "fr-de"
+        default: return "en-es-it-pt"
+        }
+    }
+
+    static func displayName(forCode code: String) -> String {
+        DictationLanguage(rawValue: code.lowercased())?.displayName ?? code.uppercased()
+    }
+}
+
+enum TranslationTarget: String, CaseIterable, Identifiable, Codable {
+    case off = "off"
+    case fr = "fr"
+    case en = "en"
+    case es = "es"
+    case de = "de"
+    case it = "it"
+    case pt = "pt"
+
+    var id: String { rawValue }
+    var isEnabled: Bool { self != .off }
+    var languageCode: String? { self == .off ? nil : rawValue }
+
+    var shortLabel: String {
+        switch self {
+        case .off: return L10n.tr("translation.translate")
+        case .fr: return "FR"
+        case .en: return "EN"
+        case .es: return "ES"
+        case .de: return "DE"
+        case .it: return "IT"
+        case .pt: return "PT"
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .off: return L10n.tr("translation.off")
+        case .fr: return "Français"
+        case .en: return "English"
+        case .es: return "Español"
+        case .de: return "Deutsch"
+        case .it: return "Italiano"
+        case .pt: return "Português"
+        }
+    }
+
+    var asDictationLanguage: DictationLanguage? {
+        guard self != .off else { return nil }
+        return DictationLanguage(rawValue: rawValue)
+    }
+
+    static func from(dictationLanguage: DictationLanguage) -> TranslationTarget? {
+        guard dictationLanguage != .auto else { return nil }
+        return TranslationTarget(rawValue: dictationLanguage.rawValue)
+    }
+}
+
+enum SpeechEngineChoice: String, CaseIterable, Identifiable, Codable {
+    case tinyASR = "TinyASR"
+    case appleSpeech = "Apple Speech"
+
+    var id: String { rawValue }
+
+    var subtitle: String {
+        switch self {
+        case .tinyASR: return L10n.tr("engine.tinyasr.subtitle")
+        case .appleSpeech: return L10n.tr("engine.apple.subtitle")
+        }
+    }
+}
+
+enum AutoCopyTarget: String, CaseIterable, Identifiable, Codable {
+    case translationWhenActive = "translation"
+    case original = "original"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .translationWhenActive: return L10n.tr("autocopy.translation")
+        case .original: return L10n.tr("autocopy.original")
+        }
+    }
+}
+
+enum AppThemeMode: String, CaseIterable, Identifiable, Codable {
+    case dark
+    case system
+    case light
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .dark: return L10n.tr("settings.appearance.dark")
+        case .system: return L10n.tr("settings.appearance.system")
+        case .light: return L10n.tr("settings.appearance.light")
+        }
+    }
+}
+
+enum RecordingKind: String, Codable, Equatable, Sendable {
+    case dictation
+    case meeting
+}
+
+struct MeetingMarker: Codable, Identifiable, Equatable, Sendable {
+    let id: UUID
+    let timestamp: TimeInterval
+    var label: String
+
+    init(id: UUID = UUID(), timestamp: TimeInterval, label: String) {
+        self.id = id
+        self.timestamp = timestamp
+        self.label = label
+    }
+}
+
+struct MeetingSegment: Codable, Identifiable, Equatable, Sendable {
+    let id: UUID
+    let timestamp: TimeInterval
+    var text: String
+
+    init(id: UUID = UUID(), timestamp: TimeInterval, text: String) {
+        self.id = id
+        self.timestamp = timestamp
+        self.text = text
+    }
+}
+
+struct MeetingAction: Codable, Identifiable, Equatable, Sendable {
+    let id: UUID
+    var task: String
+    var owner: String?
+    var dueDate: String?
+    var isCompleted: Bool
+
+    init(
+        id: UUID = UUID(),
+        task: String,
+        owner: String? = nil,
+        dueDate: String? = nil,
+        isCompleted: Bool = false
+    ) {
+        self.id = id
+        self.task = task
+        self.owner = owner
+        self.dueDate = dueDate
+        self.isCompleted = isCompleted
+    }
+}
+
+struct MeetingReport: Codable, Equatable, Sendable {
+    var executiveSummary: String
+    var keyPoints: [String]
+    var decisions: [String]
+    var actions: [MeetingAction]
+    let generatedAt: Date
+
+    init(
+        executiveSummary: String,
+        keyPoints: [String],
+        decisions: [String],
+        actions: [MeetingAction],
+        generatedAt: Date = Date()
+    ) {
+        self.executiveSummary = executiveSummary
+        self.keyPoints = keyPoints
+        self.decisions = decisions
+        self.actions = actions
+        self.generatedAt = generatedAt
+    }
+}
+
+enum MeetingReportStatus: String, Codable, Equatable, Sendable {
+    case none
+    case generating
+    case ready
+    case failed
+}
+
+struct DictationRecord: Codable, Identifiable, Equatable {
+    let id: UUID
+    let createdAt: Date
+    var kind: RecordingKind
+    var title: String?
+    var text: String
+    let languageCode: String
+    let engineUsed: String
+    let audioDurationSeconds: Double
+    let processingSeconds: Double
+    var translatedText: String?
+    var targetLanguageCode: String?
+    var audioFilename: String?
+    var markers: [MeetingMarker]?
+    var segments: [MeetingSegment]?
+    var meetingReport: MeetingReport?
+    var reportStatus: MeetingReportStatus?
+    var reportError: String?
+
+    init(
+        id: UUID = UUID(),
+        createdAt: Date = Date(),
+        kind: RecordingKind = .dictation,
+        title: String? = nil,
+        text: String,
+        languageCode: String,
+        engineUsed: String,
+        audioDurationSeconds: Double,
+        processingSeconds: Double,
+        translatedText: String? = nil,
+        targetLanguageCode: String? = nil,
+        audioFilename: String? = nil,
+        markers: [MeetingMarker]? = nil,
+        segments: [MeetingSegment]? = nil,
+        meetingReport: MeetingReport? = nil,
+        reportStatus: MeetingReportStatus? = nil,
+        reportError: String? = nil
+    ) {
+        self.id = id
+        self.createdAt = createdAt
+        self.kind = kind
+        self.title = title
+        self.text = text
+        self.languageCode = languageCode
+        self.engineUsed = engineUsed
+        self.audioDurationSeconds = audioDurationSeconds
+        self.processingSeconds = processingSeconds
+        self.translatedText = translatedText
+        self.targetLanguageCode = targetLanguageCode
+        self.audioFilename = audioFilename
+        self.markers = markers
+        self.segments = segments
+        self.meetingReport = meetingReport
+        self.reportStatus = reportStatus
+        self.reportError = reportError
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, createdAt, kind, title, text, languageCode, engineUsed
+        case audioDurationSeconds, processingSeconds
+        case translatedText, targetLanguageCode, audioFilename
+        case markers, segments, meetingReport, reportStatus, reportError
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.createdAt = try c.decode(Date.self, forKey: .createdAt)
+        self.kind = try c.decodeIfPresent(RecordingKind.self, forKey: .kind) ?? .dictation
+        self.title = try c.decodeIfPresent(String.self, forKey: .title)
+        self.text = try c.decode(String.self, forKey: .text)
+        self.languageCode = try c.decode(String.self, forKey: .languageCode)
+        self.engineUsed = try c.decode(String.self, forKey: .engineUsed)
+        self.audioDurationSeconds = try c.decode(Double.self, forKey: .audioDurationSeconds)
+        self.processingSeconds = try c.decode(Double.self, forKey: .processingSeconds)
+        self.translatedText = try c.decodeIfPresent(String.self, forKey: .translatedText)
+        self.targetLanguageCode = try c.decodeIfPresent(String.self, forKey: .targetLanguageCode)
+        self.audioFilename = try c.decodeIfPresent(String.self, forKey: .audioFilename)
+        self.markers = try c.decodeIfPresent([MeetingMarker].self, forKey: .markers)
+        self.segments = try c.decodeIfPresent([MeetingSegment].self, forKey: .segments)
+        self.meetingReport = try c.decodeIfPresent(MeetingReport.self, forKey: .meetingReport)
+        self.reportStatus = try c.decodeIfPresent(MeetingReportStatus.self, forKey: .reportStatus)
+        self.reportError = try c.decodeIfPresent(String.self, forKey: .reportError)
+    }
+
+    var displayTitle: String {
+        if let t = title?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+            return t
+        }
+        if kind == .meeting {
+            let formatted = createdAt.formatted(date: .abbreviated, time: .shortened)
+            return L10n.tr("meeting.default_title", formatted)
+        }
+        let firstLine = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
+        return firstLine.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var formattedDuration: String {
+        DurationFormatter.compact(audioDurationSeconds)
+    }
+}
+
+enum DurationFormatter {
+    static func compact(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 {
+            return m > 0
+                ? L10n.tr("duration.hours_minutes", h, m)
+                : L10n.tr("duration.hours", h)
+        }
+        if m > 0 {
+            return L10n.tr("duration.minutes", m)
+        }
+        return L10n.tr("duration.seconds", s)
+    }
+
+    static func clock(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 {
+            return String(format: "%02d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%02d:%02d", m, s)
+    }
+}
+
+@Observable
+final class HistoryStore {
+    private(set) var records: [DictationRecord] = []
+    private let fileURL: URL
+    private let recordingsDirectory: URL
+    private let maxDictationCount = 200
+
+    init(fileURL: URL? = nil, recordingsDirectory: URL? = nil) {
+        if let fileURL {
+            self.fileURL = fileURL
+            self.recordingsDirectory = recordingsDirectory
+                ?? fileURL.deletingLastPathComponent().appendingPathComponent("Recordings", isDirectory: true)
+        } else {
+            let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            let dir = support.appendingPathComponent("Vokel", isDirectory: true)
+            let legacyDir = support.appendingPathComponent("TinyDictate", isDirectory: true)
+            if !FileManager.default.fileExists(atPath: dir.path),
+               FileManager.default.fileExists(atPath: legacyDir.path) {
+                try? FileManager.default.moveItem(at: legacyDir, to: dir)
+            }
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            self.fileURL = dir.appendingPathComponent("history.json")
+            self.recordingsDirectory = recordingsDirectory ?? AudioStorage.recordingsDirectory
+        }
+        load()
+    }
+
+    private func load() {
+        guard let data = try? Data(contentsOf: fileURL),
+              let decoded = try? JSONDecoder().decode([DictationRecord].self, from: data) else {
+            records = []
+            return
+        }
+        records = decoded
+    }
+
+    private func persist() {
+        guard let data = try? JSONEncoder().encode(records) else { return }
+        try? data.write(to: fileURL, options: .atomic)
+    }
+
+    func record(for id: UUID) -> DictationRecord? {
+        records.first { $0.id == id }
+    }
+
+    func append(_ record: DictationRecord) {
+        records.insert(record, at: 0)
+        // Enforce rolling limit ONLY on quick dictations; meetings are never silently evicted.
+        var dictationSeen = 0
+        var kept: [DictationRecord] = []
+        for item in records {
+            if item.kind == .meeting {
+                kept.append(item)
+            } else {
+                dictationSeen += 1
+                if dictationSeen <= maxDictationCount {
+                    kept.append(item)
+                } else {
+                    AudioStorage.deleteFile(named: item.audioFilename, directory: recordingsDirectory)
+                }
+            }
+        }
+        records = kept
+        persist()
+    }
+
+    func update(
+        id: UUID,
+        text: String,
+        translatedText: String? = nil,
+        targetLanguageCode: String? = nil,
+        audioFilename: String? = nil
+    ) {
+        guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
+        records[idx].text = text
+        if translatedText != nil {
+            records[idx].translatedText = translatedText
+        }
+        if targetLanguageCode != nil {
+            records[idx].targetLanguageCode = targetLanguageCode
+        }
+        if audioFilename != nil {
+            records[idx].audioFilename = audioFilename
+        }
+        persist()
+    }
+
+    func rename(id: UUID, title: String?) {
+        guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
+        let cleaned = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        records[idx].title = (cleaned?.isEmpty == true) ? nil : cleaned
+        persist()
+    }
+
+    func updateMeetingReport(
+        id: UUID,
+        report: MeetingReport?,
+        status: MeetingReportStatus,
+        error: String? = nil
+    ) {
+        guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
+        if let report {
+            records[idx].meetingReport = report
+        }
+        records[idx].reportStatus = status
+        records[idx].reportError = error
+        persist()
+    }
+
+    func toggleMeetingAction(recordID: UUID, actionID: UUID) {
+        guard let idx = records.firstIndex(where: { $0.id == recordID }),
+              var report = records[idx].meetingReport,
+              let aIdx = report.actions.firstIndex(where: { $0.id == actionID }) else { return }
+        report.actions[aIdx].isCompleted.toggle()
+        records[idx].meetingReport = report
+        persist()
+    }
+
+    func renameMarker(recordID: UUID, markerID: UUID, label: String) {
+        guard let idx = records.firstIndex(where: { $0.id == recordID }),
+              var markers = records[idx].markers,
+              let mIdx = markers.firstIndex(where: { $0.id == markerID }) else { return }
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        markers[mIdx].label = trimmed
+        records[idx].markers = markers
+        persist()
+    }
+
+    func delete(id: UUID) {
+        if let existing = records.first(where: { $0.id == id }) {
+            AudioStorage.deleteFile(named: existing.audioFilename, directory: recordingsDirectory)
+        }
+        records.removeAll { $0.id == id }
+        persist()
+    }
+
+    func clearAudioOnly() {
+        for idx in records.indices {
+            AudioStorage.deleteFile(named: records[idx].audioFilename, directory: recordingsDirectory)
+            records[idx].audioFilename = nil
+        }
+        AudioStorage.deleteAllFiles(in: recordingsDirectory)
+        persist()
+    }
+
+    func clearAll() {
+        for rec in records {
+            AudioStorage.deleteFile(named: rec.audioFilename, directory: recordingsDirectory)
+        }
+        AudioStorage.deleteAllFiles(in: recordingsDirectory)
+        records.removeAll()
+        persist()
+    }
+}

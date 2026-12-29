@@ -1,0 +1,822 @@
+import XCTest
+@testable import Vokel
+
+final class VokelCoreTests: XCTestCase {
+
+    // MARK: - Continuation
+
+    func testContinuationJoinsOpenFrenchClauseInLowercase() {
+        var c = Continuation()
+        c.record(revision: 1, inserted: "Je prépare la présentation")
+        let joined = c.join(revision: 1, next: "Parce que la réunion commence bientôt.")
+        XCTAssertEqual(joined, " parce que la réunion commence bientôt.")
+    }
+
+    func testContinuationCapitalizesAfterSentenceEnd() {
+        var c = Continuation()
+        c.record(revision: 1, inserted: "Première phrase terminée.")
+        let joined = c.join(revision: 1, next: "deuxième phrase.")
+        XCTAssertEqual(joined, " Deuxième phrase.")
+    }
+
+    func testContinuationPreservesAcronymAndStopsOnRevisionChange() {
+        var c = Continuation()
+        c.record(revision: 1, inserted: "Nous parlons de")
+        XCTAssertEqual(c.join(revision: 1, next: "ONU aujourd'hui"), " ONU aujourd'hui")
+        XCTAssertNil(c.join(revision: 2, next: "suite"))
+    }
+
+    // MARK: - VocabularyStore
+
+    func testVocabularyChangesExtractsReplacementAndSkipsSecretsAndNumbers() {
+        let changes = VocabularyStore.changes(
+            original: "Je travaille chez acadie intelligent à Moncton",
+            edited: "Je travaille chez Acadie Intelligent à Moncton"
+        )
+        XCTAssertEqual(changes.map(\.term), ["Acadie Intelligent"])
+
+        let secretChanges = VocabularyStore.changes(
+            original: "mon mot de passe est alpha",
+            edited: "mon mot de passe est beta"
+        )
+        XCTAssertTrue(secretChanges.isEmpty)
+
+        let numberChanges = VocabularyStore.changes(
+            original: "il reste deux pommes",
+            edited: "il reste trois pommes"
+        )
+        XCTAssertTrue(numberChanges.isEmpty)
+    }
+
+    func testVocabularyManualPriorityAndThreshold() throws {
+        let suite = UserDefaults(suiteName: "ca.gth.vokel.tests.\(UUID().uuidString)")!
+        let store = VocabularyStore(defaults: suite)
+        try store.addManual("Vokel")
+        store.record("Moncton", source: "mountain")
+        store.record("Moncton", source: "mountain")
+        XCTAssertEqual(store.hints(for: "fr"), ["Vokel"])
+
+        store.record("Moncton", source: "mountain")
+        XCTAssertEqual(store.hints(for: "fr"), ["Vokel", "Moncton"])
+    }
+
+    // MARK: - HistoryStore
+
+    func testHistoryStorePersistsAndUpdates() {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("td-history-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let store = HistoryStore(fileURL: tmp)
+        let rec = DictationRecord(
+            text: "Test initial",
+            languageCode: "fr",
+            engineUsed: "TinyASR",
+            audioDurationSeconds: 1.5,
+            processingSeconds: 0.08
+        )
+        store.append(rec)
+        store.update(id: rec.id, text: "Test corrigé")
+
+        let reloaded = HistoryStore(fileURL: tmp)
+        XCTAssertEqual(reloaded.records.count, 1)
+        XCTAssertEqual(reloaded.records.first?.text, "Test corrigé")
+    }
+
+    // MARK: - End-to-End TinyASR + TinyLID on real synthesized speech
+
+    private func loadFixtureSamples(_ name: String) throws -> [Float] {
+        let bundle = Bundle(for: Self.self)
+        guard let url = bundle.url(forResource: name, withExtension: "f32le", subdirectory: "Fixtures") else {
+            XCTFail("Missing fixture \(name).f32le")
+            return []
+        }
+        let data = try Data(contentsOf: url)
+        return data.withUnsafeBytes { raw in
+            Array(raw.bindMemory(to: Float.self))
+        }
+    }
+
+    func testTinyASRTranscribesEnglishAndAutoDetectsLanguage() async throws {
+        let samples = try loadFixtureSamples("test_en")
+        XCTAssertGreaterThan(samples.count, 8000)
+
+        let engine = TinyASREngine()
+        let result = try await engine.transcribe(
+            samples: samples,
+            language: .auto,
+            autoFallbackCode: "fr",
+            vocabulary: ["iPhone"]
+        )
+        XCTAssertEqual(result.resolvedLanguage, "en")
+        let lower = result.text.lowercased()
+        XCTAssertTrue(lower.contains("hello"), "Expected 'hello' in: \(result.text)")
+        XCTAssertTrue(lower.contains("dictation"), "Expected 'dictation' in: \(result.text)")
+    }
+
+    func testTinyASRTranscribesFrenchAndAutoDetectsLanguage() async throws {
+        let samples = try loadFixtureSamples("test_fr")
+        XCTAssertGreaterThan(samples.count, 8000)
+
+        let engine = TinyASREngine()
+        let result = try await engine.transcribe(
+            samples: samples,
+            language: .auto,
+            autoFallbackCode: "en",
+            vocabulary: ["iPhone"]
+        )
+        XCTAssertEqual(result.resolvedLanguage, "fr")
+        let lower = result.text.lowercased()
+        XCTAssertTrue(lower.contains("bonjour"), "Expected 'bonjour' in: \(result.text)")
+        XCTAssertTrue(lower.contains("test"), "Expected 'test' in: \(result.text)")
+    }
+
+    func testInfoPlistDeclaresBackgroundAudioMode() {
+        let modes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String] ?? []
+        XCTAssertTrue(modes.contains("audio"), "UIBackgroundModes must contain 'audio' to keep recording while locked")
+    }
+
+    func testTinyASRChunkedLongRecordingTranscribesMultiChunkAudio() async throws {
+        let fr = try loadFixtureSamples("test_fr")
+        let pause = [Float](repeating: 0, count: 24_000) // 1.5 s silence
+        // > 10 s total so it crosses multiple 5-second streaming chunks in TinyASRBridge
+        let longClip = fr + pause + fr + pause + fr
+        XCTAssertGreaterThan(longClip.count, 160_000)
+
+        let engine = TinyASREngine()
+        let result = try await engine.transcribe(samples: longClip, language: .fr)
+        let occurrences = result.text.lowercased().components(separatedBy: "bonjour").count - 1
+        XCTAssertGreaterThanOrEqual(occurrences, 3, "Expected 3 segments in chunked long decode, got: \(result.text)")
+    }
+
+    // MARK: - Real-time Streaming & Continuous Refinement
+
+    func testSessionEventsJSONHandlesPartialCommitAndReplaceParagraphs() {
+        var committed: [String] = []
+        var open: [String] = []
+        var tail: [String] = []
+
+        let partialJSON = #"[{"type":"partial","open":[{"text":"Bonjour"}],"tail":[{"text":"tout"}]}]"#
+        XCTAssertFalse(TinyASRFormatter.applySessionEventsJSON(partialJSON, committed: &committed, open: &open, tail: &tail))
+        XCTAssertEqual(TinyASRFormatter.format(pieces: open + tail, languageCode: "fr"), "Bonjour tout")
+
+        let commitJSON = #"[{"type":"commit","words":[{"text":"Bonjour,"},{"text":"tout"},{"text":"le"},{"text":"monde."}]}]"#
+        XCTAssertTrue(TinyASRFormatter.applySessionEventsJSON(commitJSON, committed: &committed, open: &open, tail: &tail))
+        XCTAssertEqual(TinyASRFormatter.format(pieces: committed, languageCode: "fr"), "Bonjour, tout le monde.")
+
+        let replaceJSON = #"[{"type":"replace","words":[{"text":"Bonjour."},{"text":"\n\n","join":true},{"text":"Suite."}]}]"#
+        XCTAssertTrue(TinyASRFormatter.applySessionEventsJSON(replaceJSON, committed: &committed, open: &open, tail: &tail))
+        XCTAssertEqual(TinyASRFormatter.format(pieces: committed, languageCode: "fr"), "Bonjour.\n\nSuite.")
+        XCTAssertTrue(open.isEmpty && tail.isEmpty)
+    }
+
+    func testTinyASRLiveStreamingEmitsPartialsAndContinuousRefinement() async throws {
+        let fr = try loadFixtureSamples("test_fr")
+        let pause = [Float](repeating: 0, count: 28_000) // 1.75 s silence to trigger end-of-turn commit
+        let streamAudio = fr + pause + fr
+
+        let engine = TinyASREngine()
+        let locked = try await engine.startLiveSession(language: .fr, vocabulary: ["iPhone"])
+        XCTAssertEqual(locked, "fr")
+
+        var sawLiveText = false
+        var sawContinuousCommit = false
+        let chunkSize = 2560 // 160 ms
+        var offset = 0
+        while offset < streamAudio.count {
+            let end = min(streamAudio.count, offset + chunkSize)
+            let chunk = Array(streamAudio[offset..<end])
+            if let update = try await engine.pushLiveAudio(chunk) {
+                if !update.combinedText.isEmpty { sawLiveText = true }
+                if update.didRefineCommit && !update.committedText.isEmpty { sawContinuousCommit = true }
+            }
+            offset = end
+        }
+
+        XCTAssertTrue(sawLiveText, "Expected real-time text during live streaming")
+        XCTAssertTrue(sawContinuousCommit, "Expected continuous beam refinement commit during live streaming")
+
+        let finalResult = try await engine.finishLiveSession(
+            allCapturedSamples: streamAudio,
+            language: .fr,
+            vocabulary: ["iPhone"]
+        )
+        XCTAssertEqual(finalResult.resolvedLanguage, "fr")
+        let occurrences = finalResult.text.lowercased().components(separatedBy: "bonjour").count - 1
+        XCTAssertGreaterThanOrEqual(occurrences, 2, "Expected both streamed sentences in final result: \(finalResult.text)")
+    }
+
+    func testTinyASRLiveStreamingAutoDetectsEnglishMidStream() async throws {
+        let en = try loadFixtureSamples("test_en")
+        let pause = [Float](repeating: 0, count: 16_000)
+        let streamAudio = en + pause + en
+
+        let engine = TinyASREngine()
+        let initial = try await engine.startLiveSession(language: .auto, autoFallbackCode: "fr")
+        XCTAssertNil(initial)
+
+        var detectedMidStream: String?
+        let chunkSize = 2560
+        var offset = 0
+        while offset < streamAudio.count {
+            let end = min(streamAudio.count, offset + chunkSize)
+            if let update = try await engine.pushLiveAudio(Array(streamAudio[offset..<end])) {
+                detectedMidStream = update.resolvedLanguage
+            }
+            offset = end
+        }
+
+        XCTAssertEqual(detectedMidStream, "en")
+        let finalResult = try await engine.finishLiveSession(
+            allCapturedSamples: streamAudio,
+            language: .auto,
+            autoFallbackCode: "fr"
+        )
+        XCTAssertEqual(finalResult.resolvedLanguage, "en")
+        XCTAssertTrue(finalResult.text.lowercased().contains("dictation"), "Unexpected final text: \(finalResult.text)")
+    }
+
+    // MARK: - Real-time Translation Coordinator & History Backward Compatibility
+
+    private actor MockTranslator: TextTranslator {
+        private(set) var calls: [(text: String, src: String, dst: String)] = []
+        let latencyMilliseconds: UInt64
+
+        init(latencyMilliseconds: UInt64 = 0) {
+            self.latencyMilliseconds = latencyMilliseconds
+        }
+
+        func availability(from sourceCode: String, to targetCode: String) async -> TranslationPackStatus {
+            sourceCode.lowercased() == targetCode.lowercased() ? .sameLanguage : .installed
+        }
+
+        func translate(_ text: String, from sourceCode: String, to targetCode: String) async throws -> String {
+            if latencyMilliseconds > 0 {
+                try await Task.sleep(for: .milliseconds(latencyMilliseconds))
+            }
+            calls.append((text, sourceCode, targetCode))
+            return "[\(sourceCode)->\(targetCode)] \(text)"
+        }
+    }
+
+    @MainActor
+    func testRealtimeTranslationCoordinatorDoesNotStarveUnder160msChunkStream() async throws {
+        // Reproduces the real iPhone 160 ms audio chunk cadence (both growing text and repeated silence chunks).
+        let mock = MockTranslator(latencyMilliseconds: 40)
+        let coordinator = RealtimeTranslationCoordinator(translator: mock, cooldownMilliseconds: 60)
+
+        var delivered: [String] = []
+        var busyHistory: [Bool] = []
+
+        // First partial + repeated identical 160 ms chunks during a pause: MUST translate immediately and NOT starve!
+        let frames = [
+            "Maman Alexandra",
+            "Maman Alexandra est toujours",
+            "Maman Alexandra est toujours la plus gentille.",
+            "Maman Alexandra est toujours la plus gentille.",
+            "Maman Alexandra est toujours la plus gentille.",
+            "Maman Alexandra est toujours la plus gentille."
+        ]
+
+        for (idx, frame) in frames.enumerated() {
+            coordinator.scheduleLiveTranslation(
+                text: frame,
+                from: "fr",
+                to: "es",
+                immediate: idx == 2,
+                onBusyChange: { busyHistory.append($0) },
+                onResult: { delivered.append($0) }
+            )
+            try await Task.sleep(for: .milliseconds(160))
+        }
+
+        // CRITICAL: translations MUST already have delivered DURING the 160 ms chunk stream (never starved until stop!)
+        XCTAssertGreaterThanOrEqual(delivered.count, 2, "Expected live translations DURING 160 ms stream, got: \(delivered)")
+
+        // Wait briefly for any trailing coalesced pass to settle
+        try await Task.sleep(for: .milliseconds(150))
+
+        XCTAssertEqual(delivered.last, "[fr->es] Maman Alexandra est toujours la plus gentille.")
+        XCTAssertEqual(busyHistory.last, false, "Spinner must stop once latest live text is translated")
+
+        // Repeated identical chunks must NOT trigger extra translation calls once completed
+        let countBeforeDuplicate = await mock.calls.count
+        coordinator.scheduleLiveTranslation(
+            text: "Maman Alexandra est toujours la plus gentille.",
+            from: "fr",
+            to: "es",
+            immediate: false
+        ) { delivered.append($0) }
+        try await Task.sleep(for: .milliseconds(100))
+        let countAfterDuplicate = await mock.calls.count
+        XCTAssertEqual(countAfterDuplicate, countBeforeDuplicate, "Identical chunk must not re-translate")
+
+        // Same language clears cleanly
+        let sameStatus = await coordinator.checkAvailability(from: "fr", to: "fr")
+        XCTAssertEqual(sameStatus, .sameLanguage)
+
+        let finalOut = try await coordinator.translateFinal(text: "Bonjour Moncton. Tout est prêt.", from: "fr", to: "es")
+        XCTAssertEqual(finalOut, "[fr->es] Bonjour Moncton. Tout est prêt.")
+    }
+
+    func testHistoryStoreDecodesLegacyAndTranslatedRecords() throws {
+        let legacyJSON = """
+        [{"id":"11111111-1111-1111-1111-111111111111","createdAt":820263600,"text":"Ancienne dictée","languageCode":"fr","engineUsed":"TinyASR","audioDurationSeconds":2.0,"processingSeconds":0.1}]
+        """
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("td-legacy-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try legacyJSON.data(using: .utf8)!.write(to: tmp)
+
+        let store = HistoryStore(fileURL: tmp)
+        XCTAssertEqual(store.records.count, 1)
+        XCTAssertNil(store.records.first?.translatedText)
+
+        let translated = DictationRecord(
+            text: "Bonjour tout le monde.",
+            languageCode: "fr",
+            engineUsed: "TinyASR",
+            audioDurationSeconds: 1.8,
+            processingSeconds: 0.08,
+            translatedText: "Hello everyone.",
+            targetLanguageCode: "en"
+        )
+        store.append(translated)
+
+        let reloaded = HistoryStore(fileURL: tmp)
+        XCTAssertEqual(reloaded.records.count, 2)
+        XCTAssertEqual(reloaded.records.first?.translatedText, "Hello everyone.")
+        XCTAssertEqual(reloaded.records.first?.targetLanguageCode, "en")
+    }
+
+    // MARK: - Contextual Homophone Refinement & Phonetic Guard
+
+    func testContextRefinementGuardFixesFrenchHomophonesIncludingPortToPorc() {
+        let orig = "J'ai toujours préféré le port. Et puis si tu rajoutes le riz sauté à ça, c'est excellent."
+        let cand = "J'ai toujours préféré le porc. Et puis si tu rajoutes le riz sauté à ça, c'est excellent."
+        let outcome = ContextRefinementGuard.verifyAndApply(original: orig, candidate: cand, languageCode: "fr")
+        XCTAssertEqual(outcome.text, cand)
+        XCTAssertEqual(outcome.changes, [ContextualChange(original: "port", replacement: "porc")])
+
+        let glass = ContextRefinementGuard.verifyAndApply(
+            original: "Je bois un ver d'eau ou je lis le conte rendu.",
+            candidate: "Je bois un verre d'eau où je lis le compte rendu.",
+            languageCode: "fr"
+        )
+        XCTAssertEqual(glass.text, "Je bois un verre d'eau où je lis le compte rendu.")
+        XCTAssertEqual(glass.changes.map(\.replacement), ["verre", "où", "compte"])
+    }
+
+    func testContextRefinementGuardFixesEnglishHomophones() {
+        let res1 = ContextRefinementGuard.verifyAndApply(
+            original: "There house is near the coast and I want to sea it.",
+            candidate: "Their house is near the coast and I want to see it.",
+            languageCode: "en"
+        )
+        XCTAssertEqual(res1.text, "Their house is near the coast and I want to see it.")
+        XCTAssertEqual(res1.changes.map(\.replacement), ["Their", "see"])
+
+        let res2 = ContextRefinementGuard.verifyAndApply(
+            original: "Please right your name on the write line.",
+            candidate: "Please write your name on the right line.",
+            languageCode: "en"
+        )
+        XCTAssertEqual(res2.text, "Please write your name on the right line.")
+    }
+
+    func testContextRefinementGuardRejectsSynonymsRewritesNumbersNegationsAndChatter() {
+        // Surgical patch: keeps verified phonetic fix (port -> porc) while REJECTING synonym rewrite (excellent -> délicieux)
+        let orig = "J'ai toujours préféré le port. Et puis si tu rajoutes le riz sauté à ça, c'est excellent."
+        let mixed = "J'ai toujours préféré le porc. Et puis si tu rajoutes le riz sauté à ça, c'est délicieux."
+        let mixedOutcome = ContextRefinementGuard.verifyAndApply(original: orig, candidate: mixed, languageCode: "fr")
+        XCTAssertEqual(
+            mixedOutcome.text,
+            "J'ai toujours préféré le porc. Et puis si tu rajoutes le riz sauté à ça, c'est excellent."
+        )
+        XCTAssertEqual(mixedOutcome.changes, [ContextualChange(original: "port", replacement: "porc")])
+
+        // Reject unrelated food hallucination (port -> poulet)
+        let hallucinated = "J'ai toujours préféré le poulet. Et puis si tu rajoutes le riz sauté à ça, c'est excellent."
+        let hallOutcome = ContextRefinementGuard.verifyAndApply(original: orig, candidate: hallucinated, languageCode: "fr")
+        XCTAssertFalse(hallOutcome.didChange)
+        XCTAssertEqual(hallOutcome.text, orig)
+
+        // Reject LLM meta-chatter
+        let chatter = ContextRefinementGuard.verifyAndApply(
+            original: orig,
+            candidate: "Voici le texte corrigé : J'ai toujours préféré le porc.",
+            languageCode: "fr"
+        )
+        XCTAssertFalse(chatter.didChange)
+
+        // Reject altering numbers or negations
+        let protected = ContextRefinementGuard.verifyAndApply(
+            original: "Je ne veux pas deux parts.",
+            candidate: "Je ne veux plus trois parts.",
+            languageCode: "fr"
+        )
+        XCTAssertFalse(protected.didChange)
+    }
+
+    private struct MockContextProposer: TextContextProposer {
+        let mode: ContextRefinerAvailability
+        let proposed: String
+
+        func availability(for languageCode: String) -> ContextRefinerAvailability { mode }
+        func proposeCorrection(for text: String, languageCode: String, vocabulary: [String]) async throws -> String { proposed }
+    }
+
+    @MainActor
+    func testContextualRefinerRespectsAvailabilityAndMinimumLength() async {
+        let raw = "J'ai toujours préféré le port avec du riz sauté."
+        let fixed = "J'ai toujours préféré le porc avec du riz sauté."
+
+        let active = ContextualRefiner(proposer: MockContextProposer(mode: .available, proposed: fixed))
+        let out = await active.refine(text: raw, languageCode: "fr", vocabulary: [])
+        XCTAssertEqual(out.text, fixed)
+        XCTAssertEqual(out.changes, [ContextualChange(original: "port", replacement: "porc")])
+
+        // Short 2-word clip skipped cleanly
+        let shortOut = await active.refine(text: "Le port.", languageCode: "fr", vocabulary: [])
+        XCTAssertFalse(shortOut.didChange)
+
+        // Unavailable model fails open cleanly with raw ASR text
+        let off = ContextualRefiner(proposer: MockContextProposer(mode: .unavailable("off"), proposed: fixed))
+        let offOut = await off.refine(text: raw, languageCode: "fr", vocabulary: [])
+        XCTAssertFalse(offOut.didChange)
+        XCTAssertEqual(offOut.text, raw)
+    }
+
+    func testContextRefinementGuardFixesMultiWordPhoneticMergeMonTempsToMoncton() {
+        let orig = "Bon, moi, je pense que Dieppe, pour vivre avec les enfants, est nettement mieux que mon temps."
+        let cand = "Bon, moi, je pense que Dieppe, pour vivre avec les enfants, est nettement mieux que Moncton."
+        let outcome = ContextRefinementGuard.verifyAndApply(original: orig, candidate: cand, languageCode: "fr")
+        XCTAssertEqual(outcome.text, cand)
+        XCTAssertEqual(outcome.changes, [ContextualChange(original: "mon temps", replacement: "Moncton")])
+
+        // Must reject phonetically unrelated city substitution (mon temps -> Toronto)
+        let unrelated = "Bon, moi, je pense que Dieppe, pour vivre avec les enfants, est nettement mieux que Toronto."
+        let rejected = ContextRefinementGuard.verifyAndApply(original: orig, candidate: unrelated, languageCode: "fr")
+        XCTAssertFalse(rejected.didChange)
+        XCTAssertEqual(rejected.text, orig)
+    }
+
+    // MARK: - Local Audio Storage (.m4a)
+
+    func testAudioStorageSavesM4AAppendsAndCleansUpOnHistoryDelete() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("td-audio-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let samples = try loadFixtureSamples("test_fr")
+        let recID = UUID()
+
+        // 1. Save single recording as compact M4A
+        let filename = try AudioStorage.saveM4A(samples: samples, recordID: recID, directory: tmpDir)
+        let fileURL = AudioStorage.fileURL(for: filename, directory: tmpDir)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+        let size1 = AudioStorage.totalStorageBytes(in: tmpDir)
+        XCTAssertGreaterThan(size1, 2_000)
+
+        // 2. Read back saved M4A and verify samples round-trip
+        let readBack = try AudioStorage.readSamples16kMono(from: fileURL)
+        XCTAssertGreaterThan(readBack.count, samples.count / 2)
+
+        // 3. Append a second clip (continuation session) and verify file grows cleanly
+        let filename2 = try AudioStorage.saveM4A(
+            samples: samples,
+            recordID: recID,
+            appendingToExistingFilename: filename,
+            directory: tmpDir
+        )
+        XCTAssertEqual(filename2, filename)
+        let size2 = AudioStorage.totalStorageBytes(in: tmpDir)
+        XCTAssertGreaterThan(size2, size1)
+
+        // 4. Verify HistoryStore deletion removes the associated .m4a file from disk
+        let historyFile = tmpDir.appendingPathComponent("history.json")
+        let store = HistoryStore(fileURL: historyFile, recordingsDirectory: tmpDir)
+        store.append(DictationRecord(
+            id: recID,
+            text: "Test audio sauvegardé",
+            languageCode: "fr",
+            engineUsed: "TinyASR",
+            audioDurationSeconds: 3.0,
+            processingSeconds: 0.1,
+            audioFilename: filename2
+        ))
+        store.delete(id: recID)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
+        XCTAssertEqual(AudioStorage.totalStorageBytes(in: tmpDir), 0)
+    }
+
+    // MARK: - Mode Réunion : Disk Streaming, Hierarchical Minutes & Retention
+
+    private actor MockMeetingBackend: MeetingSummarizerBackend {
+        private(set) var receivedChunks: [String] = []
+        private(set) var receivedMarkersContext: String = ""
+
+        nonisolated func availability(for languageCode: String) -> ContextRefinerAvailability {
+            .available
+        }
+
+        func extractChunk(
+            text: String,
+            markersContext: String,
+            languageCode: String
+        ) async throws -> ChunkExtractionResult {
+            receivedChunks.append(text)
+            receivedMarkersContext = markersContext
+            let index = receivedChunks.count
+            return ChunkExtractionResult(
+                summary: "Synthèse du bloc \(index).",
+                keyPoints: ["Point clé \(index)"],
+                decisions: index == 1 ? ["Valider le calendrier Q3"] : [],
+                actions: index == 2
+                    ? [MeetingAction(task: "Envoyer le budget", owner: "Hadrien", dueDate: "vendredi")]
+                    : []
+            )
+        }
+
+        func synthesizeFinal(
+            title: String?,
+            chunkResults: [ChunkExtractionResult],
+            markersContext: String,
+            languageCode: String
+        ) async throws -> MeetingReport {
+            MeetingReport(
+                executiveSummary: "Réunion \(title ?? "sans titre") couvrant \(chunkResults.count) blocs.",
+                keyPoints: chunkResults.flatMap(\.keyPoints),
+                decisions: chunkResults.flatMap(\.decisions),
+                actions: chunkResults.flatMap(\.actions)
+            )
+        }
+    }
+
+    func testMeetingReportGeneratorSplitsLongTranscriptAndSynthesizesHierarchically() async throws {
+        let paragraphs = (1...8).map { i in
+            "Paragraphe \(i) de la rencontre hebdomadaire à Moncton concernant l'avancement du produit, le calendrier de livraison et les validations techniques requises avant la mise en production."
+        }
+        let longTranscript = paragraphs.joined(separator: "\n\n")
+        XCTAssertGreaterThan(longTranscript.count, 1_300)
+
+        let chunks = MeetingReportGenerator.splitIntoChunks(longTranscript, maxCharacters: 450)
+        XCTAssertGreaterThanOrEqual(chunks.count, 3)
+        for chunk in chunks {
+            XCTAssertFalse(chunk.isEmpty)
+            XCTAssertLessThanOrEqual(chunk.count, 450, "Chunk exceeded maxCharacters limit")
+        }
+        for i in 1...8 {
+            XCTAssertTrue(chunks.contains { $0.contains("Paragraphe \(i)") }, "Missing paragraph \(i) after chunking")
+        }
+
+        let mock = MockMeetingBackend()
+        let generator = MeetingReportGenerator(backend: mock, maxChunkCharacters: 450)
+        let markers = [MeetingMarker(timestamp: 135, label: "Budget Q3")]
+
+        actor ProgressLog {
+            var steps: [(Int, Int)] = []
+            func record(_ current: Int, _ total: Int) { steps.append((current, total)) }
+        }
+        let progressLog = ProgressLog()
+
+        let report = try await generator.generate(
+            title: "Comité produit",
+            transcript: longTranscript,
+            markers: markers,
+            languageCode: "fr"
+        ) { current, total in
+            await progressLog.record(current, total)
+        }
+
+        let recordedChunks = await mock.receivedChunks
+        XCTAssertEqual(recordedChunks.count, chunks.count)
+        let markersCtx = await mock.receivedMarkersContext
+        XCTAssertTrue(markersCtx.contains("02:15 : Budget Q3"))
+
+        let steps = await progressLog.steps
+        XCTAssertEqual(steps.count, chunks.count + 1)
+        XCTAssertEqual(steps.first?.0, 1)
+        XCTAssertEqual(steps.last?.0, chunks.count + 1)
+        XCTAssertEqual(steps.last?.1, chunks.count + 1)
+
+        XCTAssertEqual(report.decisions, ["Valider le calendrier Q3"])
+        XCTAssertEqual(report.actions.count, 1)
+        XCTAssertEqual(report.actions.first?.owner, "Hadrien")
+
+        // Verify deterministic Markdown rendering
+        let record = DictationRecord(
+            kind: .meeting,
+            title: "Comité produit",
+            text: longTranscript,
+            languageCode: "fr",
+            engineUsed: "TinyASR",
+            audioDurationSeconds: 1845,
+            processingSeconds: 1.2,
+            markers: markers,
+            segments: [MeetingSegment(timestamp: 12, text: "Bonjour à tous.")],
+            meetingReport: report,
+            reportStatus: .ready
+        )
+        let md = MeetingMarkdownExporter.render(record: record)
+        XCTAssertTrue(md.contains("# Comité produit"))
+        XCTAssertTrue(md.contains("## \(L10n.tr("report.section.summary"))"))
+        XCTAssertTrue(md.contains("## \(L10n.tr("report.section.key_points"))"))
+        XCTAssertTrue(md.contains("## \(L10n.tr("report.section.decisions"))"))
+        XCTAssertTrue(md.contains("- [ ] Envoyer le budget (*Hadrien*\(L10n.tr("md.due_inline", "vendredi")))"))
+        XCTAssertTrue(md.contains("- `02:15` Budget Q3"))
+        XCTAssertTrue(md.contains("**[00:12]** Bonjour à tous."))
+    }
+
+    func testDiskAudioStreamWriterStreamsAndEncodesM4AOffMainThread() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("td-meeting-stream-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+
+        let samples = try loadFixtureSamples("test_fr")
+        let cafURL = tmpDir.appendingPathComponent("live-capture.caf")
+        let writer = try DiskAudioStreamWriter(tempURL: cafURL)
+
+        let chunkSize = 2560
+        var offset = 0
+        while offset < samples.count {
+            let end = min(samples.count, offset + chunkSize)
+            writer.append(Array(samples[offset..<end]))
+            offset = end
+        }
+        let framesWritten = await writer.finish()
+        XCTAssertEqual(framesWritten, Int64(samples.count))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cafURL.path))
+
+        let recID = UUID()
+        let m4aName = try AudioStorage.encodeCAFToM4A(cafURL: cafURL, recordID: recID, directory: tmpDir)
+        let m4aURL = AudioStorage.fileURL(for: m4aName, directory: tmpDir)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: m4aURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cafURL.path), "Temporary CAF must be deleted after M4A encode")
+        XCTAssertGreaterThan(AudioStorage.totalStorageBytes(in: tmpDir), 2_000)
+
+        let decoded = try AudioStorage.readSamples16kMono(from: m4aURL)
+        XCTAssertGreaterThan(decoded.count, samples.count / 2)
+    }
+
+    func testHistoryStorePreservesMeetingsPast200DictationCapAndTogglesActions() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("td-meeting-cap-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+
+        let historyURL = tmpDir.appendingPathComponent("history.json")
+        let store = HistoryStore(fileURL: historyURL, recordingsDirectory: tmpDir)
+
+        let action1 = MeetingAction(task: "Finaliser le devis", owner: "Alex", dueDate: "lundi")
+        let marker1 = MeetingMarker(timestamp: 65, label: "Repère 1")
+        let meeting = DictationRecord(
+            kind: .meeting,
+            title: "Point client important",
+            text: "Transcription de la réunion client.",
+            languageCode: "fr",
+            engineUsed: "TinyASR",
+            audioDurationSeconds: 3720,
+            processingSeconds: 0.4,
+            markers: [marker1],
+            meetingReport: MeetingReport(
+                executiveSummary: "Résumé.",
+                keyPoints: ["Budget validé"],
+                decisions: ["Lancer phase 2"],
+                actions: [action1]
+            ),
+            reportStatus: .ready
+        )
+        store.append(meeting)
+
+        // Append 205 quick dictations: quick dictations cap at 200, meeting MUST remain untouched.
+        for i in 1...205 {
+            store.append(DictationRecord(
+                text: "Dictée rapide \(i)",
+                languageCode: "fr",
+                engineUsed: "TinyASR",
+                audioDurationSeconds: 2.0,
+                processingSeconds: 0.05
+            ))
+        }
+
+        XCTAssertEqual(store.records.count, 201, "Expected 200 dictations + 1 preserved meeting")
+        XCTAssertNotNil(store.record(for: meeting.id), "Meetings must never be evicted by the 200-dictation cap")
+
+        // Toggle action completion, rename meeting & marker, verify persistence across reload
+        store.toggleMeetingAction(recordID: meeting.id, actionID: action1.id)
+        store.rename(id: meeting.id, title: "Point client Q3")
+        store.renameMarker(recordID: meeting.id, markerID: marker1.id, label: "Validation budget")
+
+        let reloaded = HistoryStore(fileURL: historyURL, recordingsDirectory: tmpDir)
+        let persistedMeeting = try XCTUnwrap(reloaded.record(for: meeting.id))
+        XCTAssertEqual(persistedMeeting.displayTitle, "Point client Q3")
+        XCTAssertEqual(persistedMeeting.meetingReport?.actions.first?.isCompleted, true)
+        XCTAssertEqual(persistedMeeting.markers?.first?.label, "Validation budget")
+
+        // Verify duration formatting across s / min / h in active locale
+        XCTAssertEqual(DurationFormatter.compact(45), L10n.tr("duration.seconds", 45))
+        XCTAssertEqual(DurationFormatter.compact(125), L10n.tr("duration.minutes", 2))
+        XCTAssertEqual(DurationFormatter.compact(3720), L10n.tr("duration.hours_minutes", 1, 2))
+        XCTAssertEqual(DurationFormatter.clock(135), "02:15")
+        XCTAssertEqual(DurationFormatter.clock(3725), "01:02:05")
+    }
+
+    // MARK: - Six-Language UI Localization Integrity
+
+    func testAllSixInterfaceLanguagesResolveCoreKeysAndInfoPlist() throws {
+        let supportedLanguages = ["en", "fr", "es", "de", "it", "pt"]
+        let criticalKeys = [
+            "app.name",
+            "tab.dictate",
+            "tab.history",
+            "tab.settings",
+            "dictate.ready.title",
+            "dictate.dock.meeting",
+            "history.filter.meetings",
+            "report.section.summary",
+            "report.section.actions",
+            "meeting.setup.start_button",
+            "settings.interface_language",
+            "error.mic_denied"
+        ]
+
+        var dictateTabLabels = Set<String>()
+        for lang in supportedLanguages {
+            let lprojPath = try XCTUnwrap(
+                Bundle.main.path(forResource: lang, ofType: "lproj"),
+                "Missing compiled .lproj bundle for language '\(lang)'"
+            )
+            let langBundle = try XCTUnwrap(Bundle(path: lprojPath))
+
+            for key in criticalKeys {
+                let value = L10n.tr(key, in: langBundle)
+                XCTAssertNotEqual(value, key, "Key '\(key)' fell back untranslated in '\(lang)'")
+                XCTAssertFalse(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            dictateTabLabels.insert(L10n.tr("tab.dictate", in: langBundle))
+
+            // Verify InfoPlist.strings compiled for microphone permission prompt
+            let micUsage = langBundle.localizedString(forKey: "NSMicrophoneUsageDescription", value: nil, table: "InfoPlist")
+            XCTAssertNotEqual(micUsage, "NSMicrophoneUsageDescription", "Missing InfoPlist localization in '\(lang)'")
+            XCTAssertTrue(micUsage.contains("Vokel"), "Expected brand name 'Vokel' in InfoPlist[\(lang)]: \(micUsage)")
+        }
+
+        // Verify translations are genuinely localized across languages (not duplicated English)
+        XCTAssertGreaterThanOrEqual(dictateTabLabels.count, 5, "Expected distinct localized Dictate tab labels across languages, got: \(dictateTabLabels)")
+    }
+
+    private actor PartiallyFilteredMeetingBackend: MeetingSummarizerBackend {
+        let failAll: Bool
+        private var callIndex = 0
+
+        init(failAll: Bool) { self.failAll = failAll }
+
+        nonisolated func availability(for languageCode: String) -> ContextRefinerAvailability { .available }
+
+        func extractChunk(text: String, markersContext: String, languageCode: String) async throws -> ChunkExtractionResult {
+            callIndex += 1
+            if failAll || callIndex == 2 {
+                throw MeetingReportError.safetyFiltered
+            }
+            return ChunkExtractionResult(
+                summary: "Bloc conservé \(callIndex).",
+                keyPoints: ["Point \(callIndex)"],
+                decisions: [],
+                actions: []
+            )
+        }
+
+        func synthesizeFinal(
+            title: String?,
+            chunkResults: [ChunkExtractionResult],
+            markersContext: String,
+            languageCode: String
+        ) async throws -> MeetingReport {
+            MeetingReport(
+                executiveSummary: chunkResults.map(\.summary).joined(separator: " "),
+                keyPoints: chunkResults.flatMap(\.keyPoints),
+                decisions: [],
+                actions: []
+            )
+        }
+    }
+
+    func testMeetingReportGeneratorIsolatesGuardrailViolationWithoutCrashingWholeMeeting() async throws {
+        let transcript = (1...6).map { i in
+            "Paragraphe \(i) de la réunion sur l'architecture technique et les jalons de livraison."
+        }.joined(separator: "\n\n")
+
+        let partial = MeetingReportGenerator(backend: PartiallyFilteredMeetingBackend(failAll: false), maxChunkCharacters: 260)
+        let report = try await partial.generate(title: "Test", transcript: transcript, markers: [], languageCode: "fr") { _, _ in }
+        XCTAssertFalse(report.executiveSummary.isEmpty, "Meeting minutes must still succeed when only one chunk is filtered")
+        XCTAssertGreaterThanOrEqual(report.keyPoints.count, 2)
+
+        let allFiltered = MeetingReportGenerator(backend: PartiallyFilteredMeetingBackend(failAll: true), maxChunkCharacters: 260)
+        do {
+            _ = try await allFiltered.generate(title: "Test", transcript: transcript, markers: [], languageCode: "fr") { _, _ in }
+            XCTFail("Expected safetyFiltered error when every chunk is refused")
+        } catch let err as MeetingReportError {
+            XCTAssertEqual(err, .safetyFiltered)
+            XCTAssertEqual(err.localizedDescription, L10n.tr("error.meeting.safety_filtered"))
+        }
+    }
+}

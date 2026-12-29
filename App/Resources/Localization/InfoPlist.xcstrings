@@ -1,0 +1,86 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "NSMicrophoneUsageDescription": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel uses the microphone to transcribe your voice locally on this device. No audio ever leaves your device."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel utilise le microphone pour transcrire votre voix localement sur cet appareil. Aucun audio ne quitte l'appareil."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel usa el micrófono para transcribir tu voz localmente en este dispositivo. Ningún audio sale del dispositivo."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel verwendet das Mikrofon, um deine Stimme lokal auf diesem Gerät zu transkribieren. Kein Audio verlässt das Gerät."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel usa il microfono per trascrivere la tua voce localmente su questo dispositivo. Nessun audio lascia il dispositivo."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Vokel usa o microfone para transcrever sua voz localmente neste dispositivo. Nenhum áudio sai do dispositivo."
+          }
+        }
+      }
+    },
+    "NSSpeechRecognitionUsageDescription": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel can use on-device Apple Speech as a local alternative to TinyASR when selected in Settings."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel peut utiliser Apple Speech sur l'appareil en alternative locale à TinyASR lorsque vous le sélectionnez dans les réglages."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel puede usar Apple Speech en el dispositivo como alternativa local a TinyASR cuando se selecciona en Ajustes."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel kann Apple Speech auf dem Gerät als lokale Alternative zu TinyASR nutzen, wenn dies in den Einstellungen gewählt wird."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel può usare Apple Speech sul dispositivo come alternativa locale a TinyASR se selezionato nelle Impostazioni."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Vokel pode usar o Apple Speech no dispositivo como alternativa local ao TinyASR quando selecionado nos Ajustes."
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

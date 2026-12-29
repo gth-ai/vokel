@@ -1,0 +1,1199 @@
+import Foundation
+import Observation
+import Translation
+import UIKit
+
+enum DictationPhase: Equatable {
+    case idle
+    case loadingModel(String)
+    case recording
+    case transcribing
+    case error(String)
+
+    var isBusy: Bool {
+        switch self {
+        case .loadingModel, .transcribing: return true
+        default: return false
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class DictationController {
+    static let shared = DictationController()
+
+    // Core dependencies
+    let engine = TinyASREngine()
+    let vocabulary = VocabularyStore()
+    let history = HistoryStore()
+    let translator = AppleOnDeviceTranslator()
+    let contextualRefiner = ContextualRefiner()
+    let playback = AudioPlaybackController()
+    private let translationCoordinator: RealtimeTranslationCoordinator
+    private let recorder = AudioRecorder()
+    private let cues = SoundCues()
+    private let defaults = UserDefaults.standard
+
+    // Persisted settings
+    var selectedLanguage: DictationLanguage {
+        didSet {
+            defaults.set(selectedLanguage.rawValue, forKey: "td.language")
+            prewarmSelectedModel()
+            refreshAppleSpeechStatus()
+            refreshTranslationAvailability()
+            refreshContextualRefinerAvailability()
+        }
+    }
+    var translationTarget: TranslationTarget {
+        didSet {
+            defaults.set(translationTarget.rawValue, forKey: "td.translationTarget")
+            handleTranslationTargetChanged()
+        }
+    }
+    var selectedEngine: SpeechEngineChoice {
+        didSet { defaults.set(selectedEngine.rawValue, forKey: "td.engine") }
+    }
+    var liveStreamingEnabled: Bool {
+        didSet { defaults.set(liveStreamingEnabled, forKey: "td.liveStreaming") }
+    }
+    var contextualRefinementEnabled: Bool {
+        didSet { defaults.set(contextualRefinementEnabled, forKey: "td.contextualRefinement") }
+    }
+    var saveAudioEnabled: Bool {
+        didSet { defaults.set(saveAudioEnabled, forKey: "td.saveAudio") }
+    }
+    var autoCopy: Bool {
+        didSet { defaults.set(autoCopy, forKey: "td.autoCopy") }
+    }
+    var autoCopyTarget: AutoCopyTarget {
+        didSet { defaults.set(autoCopyTarget.rawValue, forKey: "td.autoCopyTarget") }
+    }
+    var continuationEnabled: Bool {
+        didSet { defaults.set(continuationEnabled, forKey: "td.continuation") }
+    }
+    var soundsEnabled: Bool {
+        didSet { defaults.set(soundsEnabled, forKey: "td.sounds") }
+    }
+    var hapticsEnabled: Bool {
+        didSet { defaults.set(hapticsEnabled, forKey: "td.haptics") }
+    }
+    var preferBuiltInMic: Bool {
+        didSet { defaults.set(preferBuiltInMic, forKey: "td.preferBuiltInMic") }
+    }
+    var themeMode: AppThemeMode {
+        didSet { defaults.set(themeMode.rawValue, forKey: "td.themeMode") }
+    }
+
+    // Live UI state
+    private(set) var phase: DictationPhase = .idle
+    var transcript: String = ""
+    private(set) var liveBaseTranscript: String = ""
+    private(set) var liveCommittedText: String = ""
+    private(set) var livePartialText: String = ""
+    private(set) var liveDetectedLanguage: String?
+    private(set) var liveEngineName: String?
+
+    // Real-time translation state
+    private(set) var translatedTranscript: String = ""
+    private(set) var translationPackStatus: TranslationPackStatus = .inactive
+    private(set) var isTranslating = false
+    var translationDownloadConfiguration: TranslationSession.Configuration?
+
+    // Contextual homophone refinement state (reversible)
+    private(set) var contextualRefinerAvailability: ContextRefinerAvailability = .unavailable(L10n.tr("error.ai.checking"))
+    private(set) var isRefiningContext = false
+    private(set) var lastContextualChanges: [ContextualChange] = []
+    private var preRefinementTranscript: String?
+    private var liveContextRefinementTask: Task<Void, Never>?
+    private var lastLiveRefinedCommittedSource = ""
+    private var liveRefinedCommittedText: String?
+
+    private(set) var activeRecordID: UUID?
+    private(set) var activeAudioFilename: String?
+    private(set) var savedAudioBytes: Int64 = 0
+    private(set) var lastResolvedLanguage: String?
+    private(set) var lastEngineUsed: String?
+    private(set) var lastProcessingSeconds: Double?
+    private(set) var lastAudioSeconds: Double?
+    private(set) var audioLevels: [Float] = Array(repeating: 0, count: 7)
+    private(set) var recordingElapsed: TimeInterval = 0
+    private(set) var copiedBannerText: String?
+    private(set) var microphonePermissionDenied = false
+    private(set) var suggestedTerms: [VocabularyStore.Change] = []
+    private(set) var feedbackMessage: String?
+
+    // Apple Speech status
+    private(set) var appleSpeechAssetInstalled = false
+    private(set) var appleSpeechDownloading = false
+
+    // Internal tracking
+    private var continuation = Continuation()
+    private var editRevision = 0
+    private var lastInsertedText: String?
+    private var recordingStartDate: Date?
+    private var elapsedTimer: Timer?
+    private var bannerTask: Task<Void, Never>?
+    private var editDebounceTask: Task<Void, Never>?
+    private var retranslateTask: Task<Void, Never>?
+    private var isProgrammaticEdit = false
+    private(set) var pendingClipboardText: String?
+    private var transcriptionBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+
+    // Ordered FIFO live streaming pipeline
+    private var audioChunkContinuation: AsyncStream<[Float]>.Continuation?
+    private var liveStreamTask: Task<Void, Never>?
+    private var activeAppleLiveSession: AppleSpeechLiveSession?
+    private var liveSessionActive = false
+    private var lastLiveCommitTranslationSource = ""
+
+    init() {
+        let translatorInstance = self.translator
+        self.translationCoordinator = RealtimeTranslationCoordinator(translator: translatorInstance)
+
+        let savedLang = defaults.string(forKey: "td.language").flatMap(DictationLanguage.init(rawValue:)) ?? .auto
+        let savedTarget = defaults.string(forKey: "td.translationTarget").flatMap(TranslationTarget.init(rawValue:)) ?? .off
+        let savedEngine = defaults.string(forKey: "td.engine").flatMap(SpeechEngineChoice.init(rawValue:)) ?? .tinyASR
+        let savedCopyTarget = defaults.string(forKey: "td.autoCopyTarget").flatMap(AutoCopyTarget.init(rawValue:)) ?? .translationWhenActive
+
+        self.selectedLanguage = savedLang
+        self.translationTarget = savedTarget
+        self.selectedEngine = savedEngine
+        self.liveStreamingEnabled = defaults.object(forKey: "td.liveStreaming") as? Bool ?? true
+        self.contextualRefinementEnabled = defaults.object(forKey: "td.contextualRefinement") as? Bool ?? true
+        self.saveAudioEnabled = defaults.object(forKey: "td.saveAudio") as? Bool ?? true
+        self.autoCopy = defaults.object(forKey: "td.autoCopy") as? Bool ?? true
+        self.autoCopyTarget = savedCopyTarget
+        self.continuationEnabled = defaults.object(forKey: "td.continuation") as? Bool ?? true
+        self.soundsEnabled = defaults.object(forKey: "td.sounds") as? Bool ?? true
+        self.hapticsEnabled = defaults.object(forKey: "td.haptics") as? Bool ?? true
+        self.preferBuiltInMic = defaults.object(forKey: "td.preferBuiltInMic") as? Bool ?? true
+        self.themeMode = defaults.string(forKey: "td.themeMode").flatMap(AppThemeMode.init(rawValue:)) ?? .dark
+
+        if let latest = history.records.first(where: { $0.kind == .dictation }) {
+            self.transcript = latest.text
+            self.translatedTranscript = latest.translatedText ?? ""
+            self.activeRecordID = latest.id
+            self.activeAudioFilename = latest.audioFilename
+            self.lastResolvedLanguage = latest.languageCode
+            self.lastEngineUsed = latest.engineUsed
+            self.lastProcessingSeconds = latest.processingSeconds
+            self.lastAudioSeconds = latest.audioDurationSeconds
+        }
+
+        recorder.onLevelUpdate = { [weak self] level in
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.phase == .recording,
+                      UIApplication.shared.applicationState == .active else { return }
+                self.pushLevel(level)
+            }
+        }
+        recorder.onSamplesChunk = { [weak self] chunk in
+            self?.enqueueLiveAudioChunk(chunk)
+        }
+        recorder.onInterruption = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.phase == .recording else { return }
+                await self.stopAndTranscribe()
+            }
+        }
+    }
+
+    var canSwapLanguages: Bool {
+        guard translationTarget.isEnabled else { return false }
+        if selectedLanguage != .auto {
+            return selectedLanguage.rawValue != translationTarget.rawValue
+        }
+        if let resolved = activeSourceCodeForTranslation {
+            return resolved != translationTarget.rawValue
+        }
+        return false
+    }
+
+    var activeSourceCodeForTranslation: String? {
+        if phase == .recording, let detected = liveDetectedLanguage {
+            return detected
+        }
+        if selectedLanguage != .auto {
+            return selectedLanguage.rawValue
+        }
+        if let last = lastResolvedLanguage {
+            return last
+        }
+        return effectiveFallbackLanguageCode()
+    }
+
+    var liveCombinedCurrentUtterance: String {
+        let rawCommitted = liveCommittedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let c = (liveRefinedCommittedText ?? rawCommitted).trimmingCharacters(in: .whitespacesAndNewlines)
+        let p = livePartialText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if c.isEmpty { return p }
+        if p.isEmpty { return c }
+        let code = liveDetectedLanguage ?? effectiveFallbackLanguageCode()
+        let sep = TinyASRFormatter.isSpacelessLanguage(code) ? "" : " "
+        return c + sep + p
+    }
+
+    var effectiveLiveCommittedDisplay: String {
+        let rawCommitted = liveCommittedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (liveRefinedCommittedText ?? rawCommitted).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var livePreviewFullTranscript: String {
+        let current = liveCombinedCurrentUtterance
+        guard !liveBaseTranscript.isEmpty else { return current }
+        guard !current.isEmpty else { return liveBaseTranscript }
+        return liveBaseTranscript + Continuation.join(liveBaseTranscript, current)
+    }
+
+    func onAppAppear() {
+        prewarmSelectedModel()
+        refreshAppleSpeechStatus()
+        refreshTranslationAvailability()
+        refreshContextualRefinerAvailability()
+        refreshSavedAudioStorage()
+    }
+
+    func onReturnToForeground() {
+        if phase == .recording, let start = recordingStartDate {
+            recordingElapsed = Date().timeIntervalSince(start)
+        }
+        if let pending = pendingClipboardText {
+            pendingClipboardText = nil
+            copyText(pending, banner: translationTarget.isEnabled && autoCopyTarget == .translationWhenActive ? L10n.tr("banner.translation_copied") : L10n.tr("banner.copied"))
+        }
+        refreshAppleSpeechStatus()
+        refreshTranslationAvailability()
+        refreshContextualRefinerAvailability()
+        refreshSavedAudioStorage()
+    }
+
+    func refreshSavedAudioStorage() {
+        savedAudioBytes = AudioStorage.totalStorageBytes()
+    }
+
+    func clearAllSavedAudio() {
+        playback.stop()
+        history.clearAudioOnly()
+        activeAudioFilename = nil
+        refreshSavedAudioStorage()
+        showFeedback(L10n.tr("feedback.audio_cleared"))
+    }
+
+    func refreshContextualRefinerAvailability() {
+        let code = activeSourceCodeForTranslation ?? effectiveFallbackLanguageCode()
+        contextualRefinerAvailability = contextualRefiner.availability(for: code)
+    }
+
+    func prewarmSelectedModel() {
+        let lang = selectedLanguage
+        Task.detached(priority: .utility) { [engine] in
+            try? await engine.prewarm(language: lang)
+        }
+    }
+
+    func swapLanguages() {
+        guard let targetAsSource = translationTarget.asDictationLanguage else { return }
+        let currentSourceCode = selectedLanguage == .auto
+            ? (lastResolvedLanguage ?? effectiveFallbackLanguageCode())
+            : selectedLanguage.rawValue
+        guard let nextTarget = TranslationTarget(rawValue: currentSourceCode),
+              targetAsSource.rawValue != nextTarget.rawValue else { return }
+
+        selectedLanguage = targetAsSource
+        translationTarget = nextTarget
+        cues.notifySuccess(hapticsEnabled: hapticsEnabled)
+    }
+
+    // MARK: - Translation Availability & Downloads
+
+    private func handleTranslationTargetChanged() {
+        translationCoordinator.reset()
+        if !translationTarget.isEnabled {
+            translationPackStatus = .inactive
+            translatedTranscript = ""
+            isTranslating = false
+            return
+        }
+        refreshTranslationAvailability(andRetranslateExisting: true)
+    }
+
+    func refreshTranslationAvailability(andRetranslateExisting: Bool = false) {
+        guard let targetCode = translationTarget.languageCode else {
+            translationPackStatus = .inactive
+            return
+        }
+        let sourceCode = activeSourceCodeForTranslation ?? effectiveFallbackLanguageCode()
+        if sourceCode.lowercased() == targetCode.lowercased() {
+            translationPackStatus = .sameLanguage
+            return
+        }
+
+        translationPackStatus = .checking
+        Task {
+            let status = await translationCoordinator.checkAvailability(from: sourceCode, to: targetCode)
+            guard self.translationTarget.languageCode == targetCode else { return }
+            self.translationPackStatus = status
+            if status == .installed {
+                if self.phase == .recording {
+                    self.triggerLiveTranslationIfReady(sourceCode: sourceCode, immediate: true)
+                } else if andRetranslateExisting && self.phase == .idle {
+                    await self.retranslateCurrentTranscript()
+                }
+            }
+        }
+    }
+
+    func requestTranslationPackDownload() {
+        guard let targetCode = translationTarget.languageCode else { return }
+        let sourceCode = activeSourceCodeForTranslation ?? effectiveFallbackLanguageCode()
+        guard sourceCode.lowercased() != targetCode.lowercased() else { return }
+
+        translationDownloadConfiguration = TranslationSession.Configuration(
+            source: Locale.Language(identifier: sourceCode),
+            target: Locale.Language(identifier: targetCode)
+        )
+    }
+
+    func completeTranslationPackDownload(session: TranslationSession) async {
+        defer { translationDownloadConfiguration = nil }
+        do {
+            try await session.prepareTranslation()
+            await translator.invalidateCache()
+            refreshTranslationAvailability(andRetranslateExisting: true)
+            showFeedback(L10n.tr("feedback.translation_pack_installed"))
+            cues.notifySuccess(hapticsEnabled: hapticsEnabled)
+        } catch {
+            refreshTranslationAvailability()
+        }
+    }
+
+    func retranslateCurrentTranscript() async {
+        guard let targetCode = translationTarget.languageCode else {
+            translatedTranscript = ""
+            return
+        }
+        let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            translatedTranscript = ""
+            return
+        }
+        let sourceCode = activeSourceCodeForTranslation ?? effectiveFallbackLanguageCode()
+        guard sourceCode.lowercased() != targetCode.lowercased() else {
+            translationPackStatus = .sameLanguage
+            translatedTranscript = ""
+            return
+        }
+
+        let status = await translationCoordinator.checkAvailability(from: sourceCode, to: targetCode)
+        translationPackStatus = status
+        guard status == .installed else { return }
+
+        isTranslating = true
+        defer { isTranslating = false }
+        if let result = try? await translationCoordinator.translateFinal(text: trimmed, from: sourceCode, to: targetCode) {
+            translatedTranscript = result
+            if let activeID = activeRecordID {
+                history.update(id: activeID, text: transcript, translatedText: result, targetLanguageCode: targetCode)
+            }
+        }
+    }
+
+    // MARK: - Apple Speech Status
+
+    func refreshAppleSpeechStatus() {
+        let code = effectiveFallbackLanguageCode()
+        Task {
+            if #available(iOS 26.0, *) {
+                let installed = await AppleSpeechEngine.installedLocale(for: code) != nil
+                self.appleSpeechAssetInstalled = installed
+            } else {
+                self.appleSpeechAssetInstalled = false
+            }
+        }
+    }
+
+    func downloadAppleSpeechAsset() {
+        let code = effectiveFallbackLanguageCode()
+        guard !appleSpeechDownloading else { return }
+        appleSpeechDownloading = true
+        feedbackMessage = nil
+        Task {
+            defer { self.appleSpeechDownloading = false }
+            do {
+                if #available(iOS 26.0, *) {
+                    _ = try await AppleSpeechEngine.installAsset(for: code)
+                    self.appleSpeechAssetInstalled = true
+                    self.showFeedback(L10n.tr("feedback.apple_speech_installed", code.uppercased()))
+                }
+            } catch {
+                self.phase = .error(error.localizedDescription)
+            }
+        }
+    }
+
+    private func effectiveFallbackLanguageCode() -> String {
+        switch selectedLanguage {
+        case .auto:
+            let preferred = Locale.preferredLanguages.first?.prefix(2).lowercased() ?? "fr"
+            return preferred == "en" ? "en" : "fr"
+        default:
+            return selectedLanguage.rawValue
+        }
+    }
+
+    // MARK: - Background Execution Safety
+
+    private func beginBackgroundTranscriptionTask() {
+        endBackgroundTranscriptionTask()
+        transcriptionBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Vokel.Transcribe") { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.endBackgroundTranscriptionTask()
+            }
+        }
+    }
+
+    private func endBackgroundTranscriptionTask() {
+        guard transcriptionBackgroundTask != .invalid else { return }
+        let id = transcriptionBackgroundTask
+        transcriptionBackgroundTask = .invalid
+        UIApplication.shared.endBackgroundTask(id)
+    }
+
+    // MARK: - Recording & Real-time Streaming Lifecycle
+
+    func toggleRecording() async {
+        switch phase {
+        case .recording:
+            await stopAndTranscribe()
+        case .idle, .error:
+            await startRecording()
+        case .loadingModel, .transcribing:
+            break
+        }
+    }
+
+    func startRecordingIfIdle() async {
+        if case .idle = phase {
+            await startRecording()
+        } else if case .error = phase {
+            await startRecording()
+        }
+    }
+
+    private nonisolated func enqueueLiveAudioChunk(_ chunk: [Float]) {
+        Task { @MainActor [weak self] in
+            self?.audioChunkContinuation?.yield(chunk)
+        }
+    }
+
+    func startRecording() async {
+        guard !MeetingController.shared.isActive else { return }
+        guard phase == .idle || { if case .error = phase { return true } else { return false } }() else { return }
+        playback.stop()
+        feedbackMessage = nil
+        suggestedTerms = []
+        lastContextualChanges = []
+        preRefinementTranscript = nil
+        liveContextRefinementTask?.cancel()
+        liveContextRefinementTask = nil
+        lastLiveRefinedCommittedSource = ""
+        liveRefinedCommittedText = nil
+        translationCoordinator.reset()
+        lastLiveCommitTranslationSource = ""
+
+        let granted = await AudioRecorder.ensureMicrophonePermission()
+        microphonePermissionDenied = !granted
+        guard granted else {
+            cues.play(.error, soundEnabled: soundsEnabled, hapticsEnabled: hapticsEnabled)
+            phase = .error(RecorderError.permissionDenied.localizedDescription)
+            return
+        }
+
+        // Preserve base transcript if continuing back-to-back dictation
+        if continuationEnabled,
+           !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           continuation.join(revision: editRevision, next: "a") != nil {
+            liveBaseTranscript = transcript
+        } else {
+            liveBaseTranscript = ""
+            if translationTarget.isEnabled {
+                translatedTranscript = ""
+            }
+        }
+        liveCommittedText = ""
+        livePartialText = ""
+        liveDetectedLanguage = selectedLanguage == .auto ? nil : selectedLanguage.rawValue
+        liveEngineName = nil
+
+        if liveStreamingEnabled {
+            await startLiveStreamingPipeline()
+        }
+
+        do {
+            try await recorder.start(preferBuiltInMic: preferBuiltInMic)
+            cues.play(.start, soundEnabled: soundsEnabled, hapticsEnabled: hapticsEnabled)
+            audioLevels = Array(repeating: 0.08, count: 7)
+            recordingStartDate = Date()
+            recordingElapsed = 0
+            phase = .recording
+            startElapsedTimer()
+        } catch {
+            await tearDownLiveStreaming(cancel: true)
+            cues.play(.error, soundEnabled: soundsEnabled, hapticsEnabled: hapticsEnabled)
+            phase = .error(error.localizedDescription)
+        }
+    }
+
+    private func startLiveStreamingPipeline() async {
+        await tearDownLiveStreaming(cancel: true)
+
+        let chosenLang = selectedLanguage
+        let chosenEngine = selectedEngine
+        let fallbackCode = effectiveFallbackLanguageCode()
+        let contextBefore = continuationEnabled ? liveBaseTranscript : nil
+        let hints = vocabulary.hints(for: chosenLang == .auto ? fallbackCode : chosenLang.rawValue, context: contextBefore ?? "")
+
+        let (stream, cont) = AsyncStream.makeStream(of: [Float].self)
+        audioChunkContinuation = cont
+        liveSessionActive = true
+
+        // Try live Apple Speech progressive session if explicitly selected and language is fixed + installed
+        if chosenEngine == .appleSpeech, chosenLang != .auto, #available(iOS 26.0, *) {
+            if let appleSession = try? await AppleSpeechLiveSession.start(
+                languageCode: chosenLang.rawValue,
+                terms: hints,
+                onUpdate: { [weak self] update in
+                    Task { @MainActor [weak self] in
+                        self?.handleLiveTranscriptUpdate(update, engineName: SpeechEngineChoice.appleSpeech.rawValue)
+                    }
+                }
+            ) {
+                activeAppleLiveSession = appleSession
+                liveEngineName = SpeechEngineChoice.appleSpeech.rawValue
+                liveStreamTask = Task.detached(priority: .userInitiated) {
+                    for await chunk in stream {
+                        await appleSession.push(chunk)
+                    }
+                }
+                return
+            }
+        }
+
+        // Default & fallback: TinyASR live streaming session with continuous beam refinement
+        liveEngineName = SpeechEngineChoice.tinyASR.rawValue
+        let engineRef = engine
+        liveStreamTask = Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let lockedLang = try await engineRef.startLiveSession(
+                    language: chosenLang,
+                    autoFallbackCode: fallbackCode,
+                    contextText: contextBefore,
+                    vocabulary: hints
+                )
+                if let lockedLang {
+                    await MainActor.run { [weak self] in
+                        self?.liveDetectedLanguage = lockedLang
+                    }
+                }
+                for await chunk in stream {
+                    if Task.isCancelled { break }
+                    if let update = try await engineRef.pushLiveAudio(chunk) {
+                        await MainActor.run { [weak self] in
+                            self?.handleLiveTranscriptUpdate(update, engineName: SpeechEngineChoice.tinyASR.rawValue)
+                        }
+                    }
+                }
+            } catch {
+                // If live init fails, stopAndTranscribe still has full captured audio fallback.
+            }
+        }
+    }
+
+    private func handleLiveTranscriptUpdate(_ update: LiveTranscriptUpdate, engineName: String) {
+        guard phase == .recording else { return }
+
+        let langChanged = liveDetectedLanguage != update.resolvedLanguage
+        let committedChanged = liveCommittedText != update.committedText
+        liveDetectedLanguage = update.resolvedLanguage
+        liveEngineName = engineName
+        liveCommittedText = update.committedText
+        if committedChanged {
+            liveRefinedCommittedText = nil
+        }
+        livePartialText = update.partialText
+
+        if langChanged && translationTarget.isEnabled {
+            refreshTranslationAvailability()
+        }
+
+        // Continuous contextual homophone refinement on settled sentences while speaking
+        if contextualRefinementEnabled,
+           update.didRefineCommit,
+           !update.committedText.isEmpty,
+           update.committedText != lastLiveRefinedCommittedSource,
+           update.committedText.split(whereSeparator: \.isWhitespace).count >= 6 {
+            scheduleLiveContextualRefinement(
+                committedSnapshot: update.committedText,
+                languageCode: update.resolvedLanguage
+            )
+        }
+
+        // Real-time translation with continuous improvement
+        triggerLiveTranslationIfReady(
+            sourceCode: update.resolvedLanguage,
+            immediate: update.didRefineCommit
+        )
+    }
+
+    private func scheduleLiveContextualRefinement(committedSnapshot: String, languageCode: String) {
+        lastLiveRefinedCommittedSource = committedSnapshot
+        let hints = vocabulary.hints(for: languageCode, context: liveBaseTranscript)
+        liveContextRefinementTask?.cancel()
+        liveContextRefinementTask = Task {
+            let outcome = await contextualRefiner.refine(
+                text: committedSnapshot,
+                languageCode: languageCode,
+                vocabulary: hints
+            )
+            guard !Task.isCancelled,
+                  self.phase == .recording,
+                  self.liveCommittedText == committedSnapshot,
+                  outcome.didChange else { return }
+            self.liveRefinedCommittedText = outcome.text
+            self.triggerLiveTranslationIfReady(sourceCode: languageCode, immediate: true)
+        }
+    }
+
+    private func triggerLiveTranslationIfReady(sourceCode: String, immediate didRefineCommit: Bool) {
+        guard phase == .recording else { return }
+        guard let targetCode = translationTarget.languageCode else { return }
+        if sourceCode.lowercased() == targetCode.lowercased() {
+            translationPackStatus = .sameLanguage
+            isTranslating = false
+            return
+        }
+        guard translationPackStatus == .installed else { return }
+
+        let fullPreview = livePreviewFullTranscript
+        guard !fullPreview.isEmpty else { return }
+
+        let immediate = didRefineCommit && (fullPreview != lastLiveCommitTranslationSource)
+        if immediate {
+            lastLiveCommitTranslationSource = fullPreview
+        }
+        translationCoordinator.scheduleLiveTranslation(
+            text: fullPreview,
+            from: sourceCode,
+            to: targetCode,
+            immediate: immediate,
+            onBusyChange: { [weak self] busy in
+                guard let self, self.phase == .recording else { return }
+                self.isTranslating = busy
+            },
+            onResult: { [weak self] translated in
+                guard let self, self.phase == .recording else { return }
+                self.translatedTranscript = translated
+            }
+        )
+    }
+
+    private func tearDownLiveStreaming(cancel: Bool) async {
+        audioChunkContinuation?.finish()
+        audioChunkContinuation = nil
+        if cancel {
+            liveStreamTask?.cancel()
+            await liveStreamTask?.value
+            liveStreamTask = nil
+            if let apple = activeAppleLiveSession {
+                await apple.cancel()
+                activeAppleLiveSession = nil
+            }
+            await engine.cancelLiveSession()
+        } else {
+            await liveStreamTask?.value
+            liveStreamTask = nil
+        }
+        liveSessionActive = false
+    }
+
+    func cancelRecording() {
+        guard phase == .recording else { return }
+        stopElapsedTimer()
+        audioLevels = Array(repeating: 0, count: 7)
+        recordingElapsed = 0
+        liveCommittedText = ""
+        livePartialText = ""
+        liveBaseTranscript = ""
+        liveContextRefinementTask?.cancel()
+        liveContextRefinementTask = nil
+        liveRefinedCommittedText = nil
+        translationCoordinator.reset()
+        isTranslating = false
+        cues.play(.cancel, soundEnabled: soundsEnabled, hapticsEnabled: hapticsEnabled)
+        phase = .idle
+        Task { [weak self, recorder] in
+            _ = await recorder.stop()
+            await self?.tearDownLiveStreaming(cancel: true)
+        }
+    }
+
+    func stopAndTranscribe() async {
+        guard phase == .recording else { return }
+        beginBackgroundTranscriptionTask()
+        defer { endBackgroundTranscriptionTask() }
+
+        stopElapsedTimer()
+        let samples = await recorder.stop()
+        let audioSeconds = Double(samples.count) / 16_000.0
+        audioLevels = Array(repeating: 0, count: 7)
+        cues.play(.stop, soundEnabled: soundsEnabled, hapticsEnabled: hapticsEnabled)
+
+        guard samples.count >= 1600 else {
+            await tearDownLiveStreaming(cancel: true)
+            liveCommittedText = ""
+            livePartialText = ""
+            phase = .idle
+            showFeedback(L10n.tr("feedback.too_short"))
+            return
+        }
+
+        phase = .transcribing
+        let chosenLang = selectedLanguage
+        let chosenEngine = selectedEngine
+        let contextBefore = continuationEnabled ? liveBaseTranscript : nil
+        let fallbackCode = effectiveFallbackLanguageCode()
+
+        do {
+            let started = CFAbsoluteTimeGetCurrent()
+            var recognizedText = ""
+            var resolvedCode = liveDetectedLanguage ?? (chosenLang == .auto ? fallbackCode : chosenLang.rawValue)
+            var engineLabel = liveEngineName ?? chosenEngine.rawValue
+
+            if liveSessionActive {
+                // Drain remaining FIFO chunks before finalizing
+                await tearDownLiveStreaming(cancel: false)
+
+                if let appleLive = activeAppleLiveSession {
+                    activeAppleLiveSession = nil
+                    if let text = try? await appleLive.finish(), !text.isEmpty {
+                        recognizedText = text
+                        engineLabel = SpeechEngineChoice.appleSpeech.rawValue
+                    }
+                } else {
+                    let hints = vocabulary.hints(for: resolvedCode, context: contextBefore ?? "")
+                    let result = try await engine.finishLiveSession(
+                        allCapturedSamples: samples,
+                        language: chosenLang,
+                        autoFallbackCode: fallbackCode,
+                        contextText: contextBefore,
+                        vocabulary: hints
+                    )
+                    recognizedText = result.text
+                    resolvedCode = result.resolvedLanguage
+                    engineLabel = SpeechEngineChoice.tinyASR.rawValue
+                }
+            }
+
+            // Fallback when streaming disabled or Apple Speech returned empty
+            if recognizedText.isEmpty {
+                if chosenEngine == .appleSpeech, #available(iOS 26.0, *) {
+                    if chosenLang == .auto {
+                        let detected = try await engine.detectLanguage(samples: samples, candidates: "fr,en", fallback: fallbackCode)
+                        resolvedCode = detected.code
+                    }
+                    let hints = vocabulary.hints(for: resolvedCode, context: contextBefore ?? "")
+                    if let appleText = try? await AppleSpeechEngine.transcribe(samples, languageCode: resolvedCode, terms: hints),
+                       !appleText.isEmpty {
+                        recognizedText = appleText
+                        engineLabel = SpeechEngineChoice.appleSpeech.rawValue
+                    }
+                }
+                if recognizedText.isEmpty {
+                    let hintsLang = chosenLang == .auto ? fallbackCode : chosenLang.rawValue
+                    let hints = vocabulary.hints(for: hintsLang, context: contextBefore ?? "")
+                    let result = try await engine.transcribe(
+                        samples: samples,
+                        language: chosenLang,
+                        autoFallbackCode: fallbackCode,
+                        contextText: contextBefore,
+                        vocabulary: hints
+                    )
+                    recognizedText = result.text
+                    resolvedCode = result.resolvedLanguage
+                    engineLabel = SpeechEngineChoice.tinyASR.rawValue
+                }
+            }
+
+            liveCommittedText = ""
+            livePartialText = ""
+            liveBaseTranscript = ""
+            liveContextRefinementTask?.cancel()
+            liveContextRefinementTask = nil
+            liveRefinedCommittedText = nil
+
+            let elapsed = CFAbsoluteTimeGetCurrent() - started
+            guard !recognizedText.isEmpty else {
+                phase = .idle
+                showFeedback(L10n.tr("feedback.no_speech"))
+                return
+            }
+
+            let rawFinalTranscript = buildFinalTranscript(newText: recognizedText)
+            var finalTranscript = rawFinalTranscript
+
+            // Optional domain-neutral on-device contextual refinement (strict phonetic guard, reversible)
+            if contextualRefinementEnabled {
+                isRefiningContext = true
+                let hints = vocabulary.hints(for: resolvedCode, context: rawFinalTranscript)
+                let outcome = await contextualRefiner.refine(
+                    text: rawFinalTranscript,
+                    languageCode: resolvedCode,
+                    vocabulary: hints
+                )
+                isRefiningContext = false
+                if outcome.didChange {
+                    preRefinementTranscript = rawFinalTranscript
+                    lastContextualChanges = outcome.changes
+                    finalTranscript = outcome.text
+                }
+            }
+
+            // Final coherent translation pass over the complete refined transcript
+            var finalTranslation: String? = nil
+            var usedTargetCode: String? = nil
+            if let targetCode = translationTarget.languageCode {
+                if resolvedCode.lowercased() == targetCode.lowercased() {
+                    translationPackStatus = .sameLanguage
+                    translatedTranscript = ""
+                } else {
+                    let status = await translationCoordinator.checkAvailability(from: resolvedCode, to: targetCode)
+                    translationPackStatus = status
+                    if status == .installed {
+                        isTranslating = true
+                        if let translated = try? await translationCoordinator.translateFinal(
+                            text: finalTranscript,
+                            from: resolvedCode,
+                            to: targetCode
+                        ), !translated.isEmpty {
+                            finalTranslation = translated
+                            usedTargetCode = targetCode
+                            translatedTranscript = translated
+                        }
+                        isTranslating = false
+                    }
+                }
+            } else {
+                translatedTranscript = ""
+            }
+
+            commitFinalState(
+                finalTranscript: finalTranscript,
+                capturedSamples: samples,
+                languageCode: resolvedCode,
+                engineUsed: engineLabel,
+                audioSeconds: audioSeconds,
+                processingSeconds: elapsed,
+                translatedText: finalTranslation,
+                targetLanguageCode: usedTargetCode
+            )
+            phase = .idle
+            cues.notifySuccess(hapticsEnabled: hapticsEnabled)
+        } catch {
+            liveCommittedText = ""
+            livePartialText = ""
+            liveBaseTranscript = ""
+            isTranslating = false
+            cues.play(.error, soundEnabled: soundsEnabled, hapticsEnabled: hapticsEnabled)
+            phase = .error(error.localizedDescription)
+        }
+    }
+
+    private func buildFinalTranscript(newText: String) -> String {
+        if continuationEnabled,
+           !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let joinedSuffix = continuation.join(revision: editRevision, next: newText) {
+            return transcript + joinedSuffix
+        }
+        return newText
+    }
+
+    private func commitFinalState(
+        finalTranscript: String,
+        capturedSamples: [Float],
+        languageCode: String,
+        engineUsed: String,
+        audioSeconds: Double,
+        processingSeconds: Double,
+        translatedText: String?,
+        targetLanguageCode: String?
+    ) {
+        let wasAppending = continuationEnabled
+            && !transcript.isEmpty
+            && finalTranscript.count > transcript.count
+            && finalTranscript.hasPrefix(transcript)
+
+        isProgrammaticEdit = true
+        transcript = finalTranscript
+        isProgrammaticEdit = false
+
+        lastInsertedText = finalTranscript
+        lastResolvedLanguage = languageCode
+        lastEngineUsed = engineUsed
+        lastAudioSeconds = audioSeconds
+        lastProcessingSeconds = processingSeconds
+        continuation.record(revision: editRevision, inserted: finalTranscript)
+
+        if let existingID = activeRecordID, wasAppending, let currentTop = history.records.first, currentTop.id == existingID {
+            var savedFile = currentTop.audioFilename
+            if saveAudioEnabled && !capturedSamples.isEmpty {
+                savedFile = try? AudioStorage.saveM4A(
+                    samples: capturedSamples,
+                    recordID: existingID,
+                    appendingToExistingFilename: currentTop.audioFilename
+                )
+            }
+            activeAudioFilename = savedFile
+            history.update(
+                id: existingID,
+                text: finalTranscript,
+                translatedText: translatedText,
+                targetLanguageCode: targetLanguageCode,
+                audioFilename: savedFile
+            )
+        } else {
+            let newID = UUID()
+            var savedFile: String? = nil
+            if saveAudioEnabled && !capturedSamples.isEmpty {
+                savedFile = try? AudioStorage.saveM4A(
+                    samples: capturedSamples,
+                    recordID: newID
+                )
+            }
+            let record = DictationRecord(
+                id: newID,
+                text: finalTranscript,
+                languageCode: languageCode,
+                engineUsed: engineUsed,
+                audioDurationSeconds: audioSeconds,
+                processingSeconds: processingSeconds,
+                translatedText: translatedText,
+                targetLanguageCode: targetLanguageCode,
+                audioFilename: savedFile
+            )
+            history.append(record)
+            activeRecordID = record.id
+            activeAudioFilename = savedFile
+        }
+        refreshSavedAudioStorage()
+
+        if autoCopy {
+            let useTranslation = (autoCopyTarget == .translationWhenActive),
+                textToCopy = (useTranslation ? translatedText : nil) ?? finalTranscript
+            let banner = (useTranslation && translatedText != nil)
+                ? L10n.tr("banner.translation_copied")
+                : L10n.tr("banner.copied")
+
+            if UIApplication.shared.applicationState == .active {
+                copyText(textToCopy, banner: banner)
+            } else {
+                UIPasteboard.general.string = textToCopy
+                pendingClipboardText = textToCopy
+            }
+        }
+    }
+
+    func startNewDictationSession() {
+        playback.stop()
+        isProgrammaticEdit = true
+        transcript = ""
+        isProgrammaticEdit = false
+        translatedTranscript = ""
+        liveBaseTranscript = ""
+        liveCommittedText = ""
+        livePartialText = ""
+        activeRecordID = nil
+        activeAudioFilename = nil
+        lastInsertedText = nil
+        suggestedTerms = []
+        lastContextualChanges = []
+        preRefinementTranscript = nil
+        translationCoordinator.reset()
+        continuation.clear()
+        editRevision += 1
+    }
+
+    func loadHistoryRecord(_ record: DictationRecord) {
+        playback.stop()
+        isProgrammaticEdit = true
+        transcript = record.text
+        isProgrammaticEdit = false
+        translatedTranscript = record.translatedText ?? ""
+        activeRecordID = record.id
+        activeAudioFilename = record.audioFilename
+        lastInsertedText = record.text
+        lastResolvedLanguage = record.languageCode
+        lastEngineUsed = record.engineUsed
+        lastAudioSeconds = record.audioDurationSeconds
+        lastProcessingSeconds = record.processingSeconds
+        if let targetCode = record.targetLanguageCode,
+           let target = TranslationTarget(rawValue: targetCode) {
+            translationTarget = target
+        }
+        suggestedTerms = []
+        lastContextualChanges = []
+        preRefinementTranscript = nil
+        continuation.clear()
+        editRevision += 1
+    }
+
+    func undoContextualRefinement() {
+        guard let original = preRefinementTranscript else { return }
+        isProgrammaticEdit = true
+        transcript = original
+        isProgrammaticEdit = false
+        lastInsertedText = original
+        preRefinementTranscript = nil
+        lastContextualChanges = []
+        if let activeID = activeRecordID {
+            history.update(id: activeID, text: original)
+        }
+        showFeedback(L10n.tr("feedback.raw_restored"))
+        if translationTarget.isEnabled {
+            Task { await self.retranslateCurrentTranscript() }
+        } else if autoCopy {
+            copyCurrentTranscript(silent: false)
+        }
+    }
+
+    func dismissContextualChangesBanner() {
+        lastContextualChanges = []
+    }
+
+    func copyCurrentTranscript(silent: Bool = false) {
+        let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if silent {
+            UIPasteboard.general.string = trimmed
+        } else {
+            copyText(trimmed, banner: L10n.tr("banner.transcript_copied"))
+        }
+    }
+
+    func copyCurrentTranslation() {
+        let trimmed = translatedTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        copyText(trimmed, banner: L10n.tr("banner.translation_copied"))
+    }
+
+    func copyText(_ text: String, banner: String? = nil) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        UIPasteboard.general.string = trimmed
+        cues.notifySuccess(hapticsEnabled: hapticsEnabled)
+        if let banner {
+            copiedBannerText = banner
+            bannerTask?.cancel()
+            bannerTask = Task {
+                try? await Task.sleep(for: .seconds(2.2))
+                guard !Task.isCancelled else { return }
+                self.copiedBannerText = nil
+            }
+        }
+    }
+
+    func userDidEditTranscript(_ updated: String) {
+        guard !isProgrammaticEdit else { return }
+        editRevision += 1
+        continuation.clear()
+        lastContextualChanges = []
+        preRefinementTranscript = nil
+        if let activeID = activeRecordID {
+            history.update(id: activeID, text: updated)
+        }
+
+        // Re-translate automatically when user edits the transcript
+        if translationTarget.isEnabled {
+            retranslateTask?.cancel()
+            retranslateTask = Task {
+                try? await Task.sleep(for: .milliseconds(550))
+                guard !Task.isCancelled else { return }
+                await self.retranslateCurrentTranscript()
+            }
+        }
+
+        guard vocabulary.learningEnabled, let original = lastInsertedText else {
+            suggestedTerms = []
+            return
+        }
+        editDebounceTask?.cancel()
+        editDebounceTask = Task {
+            try? await Task.sleep(for: .milliseconds(900))
+            guard !Task.isCancelled else { return }
+            let found = VocabularyStore.changes(original: original, edited: updated)
+            self.suggestedTerms = found.filter { change in
+                self.vocabulary.entries[change.term.lowercased()]?.manual != true
+            }
+        }
+    }
+
+    func acceptSuggestedTerm(_ change: VocabularyStore.Change) {
+        do {
+            try vocabulary.addManual(change.term)
+            suggestedTerms.removeAll { $0.term.lowercased() == change.term.lowercased() }
+            showFeedback(L10n.tr("feedback.term_added", change.term))
+            cues.notifySuccess(hapticsEnabled: hapticsEnabled)
+        } catch {
+            showFeedback(error.localizedDescription)
+        }
+    }
+
+    func dismissSuggestedTerm(_ change: VocabularyStore.Change) {
+        suggestedTerms.removeAll { $0.term.lowercased() == change.term.lowercased() }
+    }
+
+    func handleDeepLink(_ url: URL) {
+        let scheme = url.scheme?.lowercased()
+        guard scheme == "vokel" || scheme == "tinydictate" else { return }
+        let action = (url.host ?? url.path).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if action == "dictate" || action == "record" {
+            Task { await toggleRecording() }
+        }
+    }
+
+    private func showFeedback(_ message: String) {
+        feedbackMessage = message
+        Task {
+            try? await Task.sleep(for: .seconds(3.0))
+            if self.feedbackMessage == message {
+                self.feedbackMessage = nil
+            }
+        }
+    }
+
+    private func pushLevel(_ level: Float) {
+        var next = audioLevels
+        if next.count >= 7 {
+            next.removeFirst()
+        }
+        next.append(max(0.08, level))
+        audioLevels = next
+    }
+
+    private func startElapsedTimer() {
+        elapsedTimer?.invalidate()
+        elapsedTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let start = self.recordingStartDate else { return }
+                self.recordingElapsed = Date().timeIntervalSince(start)
+            }
+        }
+    }
+
+    private func stopElapsedTimer() {
+        elapsedTimer?.invalidate()
+        elapsedTimer = nil
+        recordingStartDate = nil
+    }
+}

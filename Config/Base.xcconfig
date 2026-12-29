@@ -1,0 +1,3 @@
+// Shared Xcode build configuration for Vokel.
+// Create Config/Local.xcconfig (gitignored) to supply your personal DEVELOPMENT_TEAM.
+#include? "Local.xcconfig"

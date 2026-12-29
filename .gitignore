@@ -1,0 +1,23 @@
+# Build & Xcode artifacts
+build/
+DerivedData/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcuserstate
+*.moved-aside
+
+# Local developer signing config (personal Apple Team ID / bundle overrides)
+Config/Local.xcconfig
+
+# Downloaded upstream models & compiled Rust XCFramework (run ./scripts/setup.sh)
+App/Resources/models/*.tzf
+App/Resources/models/*.onnx
+App/Resources/models/*.bin
+App/Resources/models/*.tpar
+Frameworks/TinyASR.xcframework/
+vendor/
+
+# OS & editor clutter
+.DS_Store
+codedb.snapshot
+.gstack/

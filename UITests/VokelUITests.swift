@@ -1,0 +1,102 @@
+import XCTest
+
+final class VokelUITests: XCTestCase {
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+    }
+
+    private func capture(_ name: String) {
+        let shot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+
+        if let dir = ProcessInfo.processInfo.environment["TD_QA_SCREENSHOT_DIR"], !dir.isEmpty {
+            let folder = URL(fileURLWithPath: dir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let prefix = ProcessInfo.processInfo.environment["TD_QA_PREFIX"] ?? "sim"
+            let dest = folder.appendingPathComponent("\(prefix)_\(name).png")
+            try? shot.pngRepresentation.write(to: dest)
+        }
+    }
+
+    private func tapTab(at index: Int, candidates: [String], in app: XCUIApplication) {
+        let tabBarButtons = app.tabBars.buttons
+        if tabBarButtons.count > index {
+            let btn = tabBarButtons.element(boundBy: index)
+            if btn.exists && btn.isHittable {
+                btn.tap()
+                return
+            }
+        }
+        for label in candidates {
+            let btn = app.buttons[label].firstMatch
+            if btn.exists && btn.isHittable {
+                btn.tap()
+                return
+            }
+        }
+        XCTFail("Could not locate tab \(index) among \(candidates)")
+    }
+
+    @MainActor
+    func testCoreNavigationAndMeetingSetupFlow() throws {
+        let app = XCUIApplication()
+        if let lang = ProcessInfo.processInfo.environment["VOKEL_UI_LANG"], !lang.isEmpty {
+            app.launchArguments += ["-AppleLanguages", "(\(lang))", "-AppleLocale", lang]
+        }
+        app.launch()
+
+        // 1. Dictate main screen
+        let dictateButton = app.buttons["vokel.dictate.recordButton"]
+        XCTAssertTrue(dictateButton.waitForExistence(timeout: 6), "Expected main dictate button on launch")
+        capture("01_dicter")
+
+        // 2. Open Meeting Setup Sheet from Dicter dock and cancel back cleanly
+        let meetingButton = app.buttons["vokel.dictate.meetingButton"]
+        XCTAssertTrue(meetingButton.waitForExistence(timeout: 3), "Expected Meeting entry button in dock")
+        meetingButton.tap()
+        let cancelBtn = app.buttons["vokel.meetingSetup.cancel"].firstMatch
+        XCTAssertTrue(cancelBtn.waitForExistence(timeout: 4), "Expected MeetingSetupSheet to open")
+        capture("02_meeting_setup")
+        cancelBtn.tap()
+        XCTAssertTrue(dictateButton.waitForExistence(timeout: 4), "Expected clean return to Dictate after cancelling sheet")
+
+        // 3. Switch to History tab (index 1)
+        tapTab(at: 1, candidates: ["History", "Historique", "Historial", "Verlauf", "Cronologia", "Histórico"], in: app)
+        sleep(1)
+        capture("03_historique")
+
+        // 4. Open seeded meeting record and inspect RecordDetailView
+        let seededMeeting = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Comité produit'")).firstMatch
+        if seededMeeting.waitForExistence(timeout: 2) {
+            seededMeeting.tap()
+            let summaryHeading = app.staticTexts["vokel.detail.summaryHeading"]
+            XCTAssertTrue(summaryHeading.waitForExistence(timeout: 4), "Tapping a meeting row must open RecordDetailView")
+            capture("04_detail_report")
+
+            // Switch to Transcript pane on segmented picker (second segment)
+            let segmented = app.segmentedControls["vokel.detail.panePicker"]
+            if segmented.exists && segmented.buttons.count >= 2 {
+                let transcriptBtn = segmented.buttons.element(boundBy: 1)
+                if transcriptBtn.isHittable {
+                    transcriptBtn.tap()
+                    XCTAssertTrue(app.staticTexts["vokel.detail.markersHeading"].waitForExistence(timeout: 3))
+                    capture("05_detail_transcript")
+                }
+            }
+
+            // Navigate back on compact iPhone if a Back button exists
+            let backBtn = app.navigationBars.buttons.element(boundBy: 0)
+            if backBtn.exists && backBtn.isHittable && !app.staticTexts["Comité produit"].exists {
+                backBtn.tap()
+            }
+        }
+
+        // 5. Switch to Settings tab (index 2)
+        tapTab(at: 2, candidates: ["Settings", "Réglages", "Ajustes", "Einstellungen", "Impostazioni", "Ajustes"], in: app)
+        sleep(1)
+        capture("06_reglages")
+    }
+}
