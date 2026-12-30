@@ -458,37 +458,37 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Aktiviert lokales TinyASR für 5 Min., ohne Cloud."
+            "value": "Lokales TinyASR, null Cloud. Tipp: Im Kontrollzentrum ohne App-Wechsel aktivierbar."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Activates local TinyASR for 5 min with zero cloud."
+            "value": "Local TinyASR, zero cloud. Tip: use Control Center or Action Button to activate without switching apps."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Activa TinyASR local por 5 min, cero nube."
+            "value": "TinyASR local, cero nube. Consejo: usa el Centro de control para activar sin salir de tu app."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Active TinyASR en local pendant 5 min, zéro cloud."
+            "value": "TinyASR local, zéro cloud. Astuce : utilisez le Centre de contrôle pour activer sans quitter votre app."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Attiva TinyASR in locale per 5 min, zero cloud."
+            "value": "TinyASR locale, zero cloud. Consiglio: usa il Centro di controllo per attivare senza uscire dall'app."
           }
         },
         "pt": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ativa o TinyASR local por 5 min, zero nuvem."
+            "value": "TinyASR local, zero nuvem. Dica: use a Central de Controle para ativar sem sair do app."
           }
         }
       }

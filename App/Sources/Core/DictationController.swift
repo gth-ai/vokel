@@ -1319,7 +1319,8 @@ final class DictationController {
             Task {
                 let armed = await KeyboardSessionServer.shared.armSession(allowStoppingHostRecording: false)
                 if armed {
-                    self.showFeedback(L10n.tr("keyboard.banner.armed_toast"))
+                    let mins = KeyboardSessionServer.shared.standbyDuration.minutes
+                    self.showFeedback(L10n.tr("keyboard.banner.armed_toast_minutes", mins))
                 } else if let err = KeyboardSessionServer.shared.lastErrorMessage {
                     self.showFeedback(err)
                 }

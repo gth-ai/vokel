@@ -56,6 +56,7 @@ final class KeyboardBridgeClient {
     private var pollTask: Task<Void, Never>?
     private var hasFullAccess = true
     private var stopAfterStartRequested = false
+    private var coldFastPollingUntil: Date?
 
     private enum RequestTimeoutProfile {
         case quick   // GET /state, POST /config, POST /disarm (1.2 s)
@@ -97,6 +98,7 @@ final class KeyboardBridgeClient {
         }
 
         consecutiveFailures = 0
+        coldFastPollingUntil = Date().addingTimeInterval(12.0)
         if connectionState != .armed && connectionState != .recording && connectionState != .transcribing {
             connectionState = cachedSession.isLikelyArmed ? .checking : .cold
         }
@@ -111,7 +113,11 @@ final class KeyboardBridgeClient {
                 case .recording: intervalMs = 150
                 case .transcribing, .starting: intervalMs = 260
                 case .armed: intervalMs = 1000
-                case .cold, .checking, .needsFullAccess: intervalMs = 1400
+                case .checking: intervalMs = 500
+                case .cold:
+                    let fast = self.coldFastPollingUntil.map { Date() < $0 } ?? false
+                    intervalMs = fast ? 500 : 1400
+                case .needsFullAccess: intervalMs = 1400
                 }
                 try? await Task.sleep(for: .milliseconds(intervalMs))
                 if Task.isCancelled { break }

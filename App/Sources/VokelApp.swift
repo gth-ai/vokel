@@ -33,6 +33,9 @@ struct VokelApp: App {
                 }
                 .task {
                     await meetingController.recoverOrphanedSessionsIfNeeded()
+                    if !KeyboardSessionServer.shared.isActiveOrArming {
+                        await KeyboardLiveActivityManager.shared.endAll()
+                    }
                 }
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .active {

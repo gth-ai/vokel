@@ -1,128 +1,415 @@
 {
-  "sourceLanguage" : "en",
-  "strings" : {
-    "control.dictate.description" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Startet oder stoppt lokales Diktieren oder setzt eine Markierung im Meeting."
+  "sourceLanguage": "en",
+  "strings": {
+    "control.dictate.description": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Startet oder stoppt lokales Diktieren oder setzt eine Markierung im Meeting."
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Start or stop local voice dictation, or drop a marker during a meeting."
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start or stop local voice dictation, or drop a marker during a meeting."
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Inicia o detiene el dictado vocal local, o añade un marcador en una reunión."
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inicia o detiene el dictado vocal local, o añade un marcador en una reunión."
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Démarre ou arrête la dictée vocale locale, ou pose un repère en réunion."
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Démarre ou arrête la dictée vocale locale, ou pose un repère en réunion."
           }
         },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Avvia o ferma la dettatura vocale locale, o aggiunge un marcatore in riunione."
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avvia o ferma la dettatura vocale locale, o aggiunge un marcatore in riunione."
           }
         },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Inicia ou para o ditado vocal local, ou adiciona um marcador numa reunião."
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inicia ou para o ditado vocal local, ou adiciona um marcador numa reunião."
           }
         }
       }
     },
-    "control.dictate.display_name" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mit Vokel diktieren"
+    "control.dictate.display_name": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mit Vokel diktieren"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dictate with Vokel"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dictate with Vokel"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dictar con Vokel"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dictar con Vokel"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dicter avec Vokel"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dicter avec Vokel"
           }
         },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Detta con Vokel"
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detta con Vokel"
           }
         },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ditar com Vokel"
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ditar com Vokel"
           }
         }
       }
     },
-    "control.dictate.title" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Diktieren"
+    "control.dictate.title": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diktieren"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dictate"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dictate"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dictar"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dictar"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dicter"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dicter"
           }
         },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Detta"
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detta"
           }
         },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ditar"
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ditar"
+          }
+        }
+      }
+    },
+    "control.keyboard.description": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aktiviert oder beendet die Offline-Tastaturdiktation im Hintergrund, ohne die aktuelle App zu verlassen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activates or stops offline keyboard dictation in the background without leaving your current app."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activa o detiene el dictado por teclado sin conexión en segundo plano sin salir de tu app actual."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Active ou coupe la dictée clavier hors ligne en arrière-plan sans quitter votre app en cours."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attiva o disattiva la dettatura tastiera offline in background senza lasciare l'app corrente."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ativa ou desativa o ditado do teclado offline em segundo plano sem sair do app atual."
+          }
+        }
+      }
+    },
+    "control.keyboard.display_name": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel-Tastatur (Hintergrund)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel Keyboard (Background)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teclado Vokel (Segundo plano)"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clavier Vokel (Arrière-plan)"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tastiera Vokel (Background)"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teclado Vokel (Segundo plano)"
+          }
+        }
+      }
+    },
+    "control.keyboard.stop_short": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aus"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couper"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parar"
+          }
+        }
+      }
+    },
+    "control.keyboard.stop_title": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel-Tastatur beenden"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop Vokel Keyboard"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detener teclado Vokel"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couper le clavier Vokel"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ferma tastiera Vokel"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parar teclado Vokel"
+          }
+        }
+      }
+    },
+    "control.keyboard.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel-Tastatur"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel Keyboard"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teclado Vokel"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clavier Vokel"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tastiera Vokel"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teclado Vokel"
+          }
+        }
+      }
+    },
+    "live.keyboard.ready": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel-Tastatur bereit"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel Keyboard ready"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teclado Vokel listo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clavier Vokel prêt"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tastiera Vokel pronta"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teclado Vokel pronto"
+          }
+        }
+      }
+    },
+    "live.keyboard.recording": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel hört zu…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel listening…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel escuchando…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel écoute…"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel in ascolto…"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel ouvindo…"
           }
         }
       }
     }
   },
-  "version" : "1.0"
+  "version": "1.0"
 }

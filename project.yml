@@ -26,6 +26,7 @@ targets:
     sources:
       - path: App/Sources
       - path: Controls/OpenVokelDictationIntent.swift
+      - path: Controls/KeyboardStandbyIntents.swift
       - path: App/Assets.xcassets
       - path: App/Resources/Localization
       - path: App/Resources/models
@@ -57,6 +58,7 @@ targets:
           UIColorName: LaunchBackground
         UIBackgroundModes:
           - audio
+        NSSupportsLiveActivities: true
         VokelKeychainAccessGroup: "$(AppIdentifierPrefix)ca.gth.vokel.shared"
         UIRequiredDeviceCapabilities:
           - arm64
@@ -78,6 +80,7 @@ targets:
         SWIFT_OBJC_BRIDGING_HEADER: App/Sources/Core/Vokel-Bridging-Header.h
         INFOPLIST_FILE: App/Info.plist
         CODE_SIGN_ENTITLEMENTS: App/Vokel.entitlements
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) VOKEL_APP"
         GENERATE_INFOPLIST_FILE: NO
         SUPPORTS_MACCATALYST: NO
     dependencies:
@@ -93,6 +96,8 @@ targets:
       - sdk: Translation.framework
       - sdk: FoundationModels.framework
       - sdk: AppIntents.framework
+      - sdk: ActivityKit.framework
+      - sdk: WidgetKit.framework
 
   VokelControls:
     type: app-extension
@@ -101,7 +106,10 @@ targets:
     sources:
       - path: Controls/VokelControlsBundle.swift
       - path: Controls/OpenVokelDictationIntent.swift
+      - path: Controls/KeyboardStandbyIntents.swift
       - path: Controls/Resources
+      - path: App/Sources/Shared/VokelKeyboardActivityAttributes.swift
+      - path: App/Sources/Design/DesignTokens.swift
     info:
       path: Controls/Info.plist
       properties:
@@ -124,6 +132,7 @@ targets:
       - sdk: WidgetKit.framework
       - sdk: SwiftUI.framework
       - sdk: AppIntents.framework
+      - sdk: ActivityKit.framework
 
   VokelKeyboard:
     type: app-extension

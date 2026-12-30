@@ -49,6 +49,15 @@ struct VokelShortcuts: AppShortcutsProvider {
             systemImageName: "waveform"
         )
         AppShortcut(
+            intent: ToggleKeyboardStandbyIntent(),
+            phrases: [
+                "Activate \(.applicationName) keyboard",
+                "Toggle \(.applicationName) keyboard"
+            ],
+            shortTitle: "Keyboard Voice",
+            systemImageName: "keyboard.badge.ellipsis"
+        )
+        AppShortcut(
             intent: CopyLastDictationIntent(),
             phrases: [
                 "Copy last transcript in \(.applicationName)"

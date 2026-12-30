@@ -37,6 +37,8 @@
 	<string>Vokel uses the microphone to transcribe your voice locally on this device. No audio ever leaves your device.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Vokel can use on-device Apple Speech as a local alternative to TinyASR when selected in Settings.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

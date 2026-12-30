@@ -823,11 +823,29 @@ final class VokelCoreTests: XCTestCase {
     }
 
     func testActionButtonShortcutsAndControlIntentConfiguration() throws {
-        XCTAssertEqual(VokelShortcuts.appShortcuts.count, 2)
+        XCTAssertEqual(VokelShortcuts.appShortcuts.count, 3)
         XCTAssertFalse(OpenVokelDictationIntent.isDiscoverable)
         XCTAssertTrue(ToggleDictationIntent.supportedModes.contains(.foreground))
         XCTAssertTrue(CopyLastDictationIntent.supportedModes.contains(.background))
         XCTAssertTrue(OpenVokelDictationIntent.supportedModes.contains(.foreground))
+        XCTAssertTrue(ToggleKeyboardStandbyIntent.isDiscoverable)
+        XCTAssertEqual(ToggleKeyboardStandbyIntent.supportedModes, .background)
+        XCTAssertFalse(StopKeyboardStandbyIntent.isDiscoverable)
+        XCTAssertEqual(StopKeyboardStandbyIntent.supportedModes, .background)
+
+        // Configurable keyboard standby duration defaults to 15 min and persists cleanly
+        let suite = UserDefaults(suiteName: "ca.gth.vokel.tests.standby.\(UUID().uuidString)")!
+        XCTAssertEqual(KeyboardStandbyDuration.load(from: suite), .fifteenMinutes)
+        KeyboardStandbyDuration.thirtyMinutes.save(to: suite)
+        XCTAssertEqual(KeyboardStandbyDuration.load(from: suite), .thirtyMinutes)
+
+        // Live Activity language badge normalization
+        let autoState = VokelKeyboardActivityAttributes.ContentState(isRecording: false, armedUntil: Date().addingTimeInterval(600), languageCode: "auto", translationTargetCode: "off")
+        XCTAssertEqual(autoState.languageBadge, "AUTO")
+        let frToEn = VokelKeyboardActivityAttributes.ContentState(isRecording: true, armedUntil: Date().addingTimeInterval(600), languageCode: "fr", translationTargetCode: "en")
+        XCTAssertEqual(frToEn.languageBadge, "FR -> EN")
+        let frToFr = VokelKeyboardActivityAttributes.ContentState(isRecording: false, armedUntil: Date().addingTimeInterval(600), languageCode: "fr", translationTargetCode: "fr")
+        XCTAssertEqual(frToFr.languageBadge, "FR")
     }
 
     func testTinyASRLiveMultilingualMeetingSwitchesFrenchToEnglishMidStream() async throws {
@@ -1549,5 +1567,35 @@ final class VokelCoreTests: XCTestCase {
         await server.disarmSession()
         XCTAssertFalse(server.isArmed)
         XCTAssertEqual(server.currentPort, 0)
+        XCTAssertNil(server.activeSessionID)
+
+        // 7. Background AudioRecordingIntent strict contract: arming with requireLiveActivity fails cleanly when unavailable
+        let bgFailed = await server.armSession(startAudioStandby: false, allowStoppingHostRecording: false, requireLiveActivity: true)
+        XCTAssertFalse(bgFailed)
+        XCTAssertFalse(server.isArmed)
+        XCTAssertEqual(server.lastErrorMessage, L10n.tr("keyboard.error.live_activity_required"))
+    }
+
+    @MainActor
+    func testStopKeyboardStandbyIntentRespectsSessionIDOwnership() async throws {
+        let shared = KeyboardSessionServer.shared
+        let armed = await shared.armSession(startAudioStandby: false)
+        XCTAssertTrue(armed)
+        defer {
+            if shared.isActiveOrArming {
+                Task { await shared.disarmSession() }
+            }
+        }
+        let realSessionID = try XCTUnwrap(shared.activeSessionID)
+
+        // Delayed Stop tap from an older Live Activity MUST NOT disarm the new session!
+        let staleStop = StopKeyboardStandbyIntent(sessionID: "stale-old-session-id")
+        _ = try await staleStop.perform()
+        XCTAssertTrue(shared.isArmed, "Stale Live Activity Stop button must not disarm a newer session")
+
+        // Matching sessionID Stop tap disarms cleanly.
+        let matchingStop = StopKeyboardStandbyIntent(sessionID: realSessionID)
+        _ = try await matchingStop.perform()
+        XCTAssertFalse(shared.isArmed, "Matching Live Activity Stop button must disarm the active session")
     }
 }

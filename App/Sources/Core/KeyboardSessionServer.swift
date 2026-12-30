@@ -23,7 +23,16 @@ final class KeyboardSessionServer {
     private(set) var liveText: String = ""
     private(set) var lastErrorMessage: String?
 
-    let standbyDurationSeconds: Int = 300          // 5 minutes idle timeout (resets after every dictation)
+    var standbyDuration: KeyboardStandbyDuration = KeyboardStandbyDuration.load() {
+        didSet {
+            standbyDuration.save()
+            if isArmed && status == .armed {
+                refreshStandbyDeadline()
+            }
+        }
+    }
+
+    var standbyDurationSeconds: Int { standbyDuration.rawValue }
     let clientHeartbeatTimeoutSeconds: Double = 10.0 // Auto-stop if keyboard disappears / dies mid-recording
     let maxRecordingDurationSeconds: Int = 300     // 5 minutes hard cap per keyboard utterance (bounds RAM)
     let transcribingTimeoutSeconds: Double = 30.0  // Hard cap so stuck ASR/refiner/translator never holds mic forever
@@ -39,6 +48,8 @@ final class KeyboardSessionServer {
     private var clearedLastTextRevision: UInt64 = 0
     private var isArming = false
     private var isDisarming = false
+    private var liveActivityEnabledForSession = false
+    private(set) var activeSessionID: String?
     private var disarmTask: Task<Void, Never>?
 
     var isActiveOrArming: Bool { isArmed || isArming || isDisarming }
@@ -255,6 +266,7 @@ final class KeyboardSessionServer {
             activeLanguage = language
             activeTranslationTarget = targetEnum
             bumpRevision()
+            syncLiveActivity()
         }
         _ = VokelSharedKeychain.savePreferences(KeyboardSharedPreferences(
             languageCode: language.rawValue,
@@ -265,8 +277,14 @@ final class KeyboardSessionServer {
 
     /// Arms the warm background audio session + 127.0.0.1 loopback server idempotently.
     /// Never resets an active `.recording`, `.transcribing`, or pending `/start` session if re-triggered while busy.
+    /// When `requireLiveActivity` is `true` (background `AudioRecordingIntent`), aborts cleanly if a Live Activity
+    /// cannot be started so iOS never kills an orphaned audio session silently.
     @discardableResult
-    func armSession(startAudioStandby: Bool = true, allowStoppingHostRecording: Bool = true) async -> Bool {
+    func armSession(
+        startAudioStandby: Bool = true,
+        allowStoppingHostRecording: Bool = true,
+        requireLiveActivity: Bool = false
+    ) async -> Bool {
         if let pendingDisarm = disarmTask {
             await pendingDisarm.value
         }
@@ -279,6 +297,7 @@ final class KeyboardSessionServer {
         isArming = true
         armGeneration &+= 1
         let myArmGen = armGeneration
+        let proposedSessionID = UUID().uuidString
         defer { isArming = false }
 
         VokelSharedKeychain.purgeExpiredLastTextIfNeeded()
@@ -309,7 +328,7 @@ final class KeyboardSessionServer {
                 return false
             }
         }
-        guard !isDisarming, armGeneration == myArmGen,
+        guard !isDisarming, disarmTask == nil, armGeneration == myArmGen,
               !MeetingController.shared.isActive, !dictation.phase.isBusy else { return false }
 
         // Preserve host preferences on first arm (when shared prefs have never been saved: updatedAt == 0).
@@ -346,26 +365,66 @@ final class KeyboardSessionServer {
             if listener == nil || listeningPort == 0 || authToken.isEmpty {
                 try await startLoopbackListener()
             }
-            guard !isDisarming, armGeneration == myArmGen,
+            guard !isDisarming, disarmTask == nil, armGeneration == myArmGen,
                   !MeetingController.shared.isActive, !dictation.phase.isBusy else {
                 await disarmSession()
                 return false
             }
+            // Start the Live Activity right before opening the background audio session so
+            // iOS 18+/26 AudioRecordingIntent (Control Center / Action Button) keeps audio alive cleanly.
             if startAudioStandby {
+                let provisionalDeadline = Date().addingTimeInterval(TimeInterval(standbyDurationSeconds))
+                let activityOK = await KeyboardLiveActivityManager.shared.startOrUpdate(
+                    sessionID: proposedSessionID,
+                    isRecording: false,
+                    armedUntil: provisionalDeadline,
+                    languageCode: activeLanguage.rawValue,
+                    translationTargetCode: activeTranslationTarget.rawValue
+                )
+                // Re-verify armGeneration & disarm state immediately after the ActivityKit suspension point
+                // BEFORE opening hardware audio so a concurrent disarm can never be overridden.
+                guard !isDisarming, disarmTask == nil, armGeneration == myArmGen,
+                      !MeetingController.shared.isActive, !dictation.phase.isBusy else {
+                    await KeyboardLiveActivityManager.shared.end(sessionID: proposedSessionID)
+                    await disarmSession()
+                    return false
+                }
+                if requireLiveActivity && !activityOK {
+                    liveActivityEnabledForSession = false
+                    lastErrorMessage = L10n.tr("keyboard.error.live_activity_required")
+                    await KeyboardLiveActivityManager.shared.end(sessionID: proposedSessionID)
+                    await disarmSession()
+                    return false
+                }
+                liveActivityEnabledForSession = activityOK
                 try await recorder.startStandby(preferBuiltInMic: dictation.preferBuiltInMic)
+                // If disarm ran while startStandby() was executing, explicitly cut audio hardware right away.
+                guard !isDisarming, disarmTask == nil, armGeneration == myArmGen,
+                      !MeetingController.shared.isActive, !dictation.phase.isBusy else {
+                    recorder.cancelStandbyCapture()
+                    await recorder.stopStandby()
+                    await KeyboardLiveActivityManager.shared.end(sessionID: proposedSessionID)
+                    await disarmSession()
+                    return false
+                }
+            } else {
+                if requireLiveActivity {
+                    lastErrorMessage = L10n.tr("keyboard.error.live_activity_required")
+                    await disarmSession()
+                    return false
+                }
+                liveActivityEnabledForSession = false
             }
         } catch {
+            liveActivityEnabledForSession = false
             lastErrorMessage = error.localizedDescription
-            await disarmSession()
-            return false
-        }
-        guard !isDisarming, armGeneration == myArmGen,
-              !MeetingController.shared.isActive, !dictation.phase.isBusy else {
+            await KeyboardLiveActivityManager.shared.end(sessionID: proposedSessionID)
             await disarmSession()
             return false
         }
 
         sessionGeneration &+= 1
+        activeSessionID = proposedSessionID
         isArmed = true
         status = .armed
         pendingStartID = nil
@@ -416,7 +475,10 @@ final class KeyboardSessionServer {
             }
 
             // 1. Invalidate auth, listener, and armed state IMMEDIATELY before any await.
+            let wasUsingEngine = (self.liveStreamTask != nil || self.status == .recording || self.status == .transcribing)
+            let endingSessionID = self.activeSessionID
             self.sessionGeneration &+= 1
+            self.activeSessionID = nil
             self.isArmed = false
             self.authToken = ""
             self.listener?.cancel()
@@ -444,16 +506,27 @@ final class KeyboardSessionServer {
             }
 
             // 2. Cut microphone hardware FIRST so a slow/stalled ASR call can never keep the mic open.
+            let hadLiveActivity = self.liveActivityEnabledForSession
+            self.liveActivityEnabledForSession = false
             self.recorder.cancelStandbyCapture()
             self.flushAndFinishChunkContinuation(trailing: [])
             await self.recorder.stopStandby()
+            if hadLiveActivity {
+                if let endingSessionID {
+                    await KeyboardLiveActivityManager.shared.end(sessionID: endingSessionID)
+                } else {
+                    await KeyboardLiveActivityManager.shared.endAll()
+                }
+            }
 
-            // 3. Cancel background stream task and shared ASR live session after hardware capture is guaranteed off.
+            // 3. Cancel background stream task and shared ASR live session ONLY if keyboard actually owned it.
             let oldTask = self.liveStreamTask
             self.liveStreamTask = nil
             oldTask?.cancel()
             await oldTask?.value
-            await self.engine.cancelLiveSession()
+            if wasUsingEngine {
+                await self.engine.cancelLiveSession()
+            }
         }
         disarmTask = task
         await task.value
@@ -464,6 +537,19 @@ final class KeyboardSessionServer {
         armedUntilDate = deadline
         remainingStandbySeconds = standbyDurationSeconds
         _ = persistKeychainBridgeState()
+        syncLiveActivity()
+    }
+
+    private func syncLiveActivity() {
+        guard isArmed, !isDisarming, liveActivityEnabledForSession, let sessionID = activeSessionID else { return }
+        let deadline = armedUntilDate ?? Date().addingTimeInterval(TimeInterval(standbyDurationSeconds))
+        KeyboardLiveActivityManager.shared.scheduleUpdate(
+            sessionID: sessionID,
+            isRecording: status == .recording,
+            armedUntil: deadline,
+            languageCode: activeLanguage.rawValue,
+            translationTargetCode: activeTranslationTarget.rawValue
+        )
     }
 
     @discardableResult
@@ -1109,6 +1195,7 @@ final class KeyboardSessionServer {
         status = .transcribing
         transcribingStartDate = Date()
         bumpRevision()
+        syncLiveActivity()
 
         let audioSeconds = recordingStartDate.map { Date().timeIntervalSince($0) } ?? 0
         recordingStartDate = nil
@@ -1275,6 +1362,7 @@ final class KeyboardSessionServer {
         status = .transcribing // Prevent concurrent /start while cancelling live session
         transcribingStartDate = Date()
         bumpRevision()
+        syncLiveActivity()
 
         recorder.cancelStandbyCapture()
         flushAndFinishChunkContinuation(trailing: [])

@@ -4,7 +4,7 @@ import UIKit
 
 struct SettingsView: View {
     @Bindable var controller: DictationController
-    private let keyboardServer = KeyboardSessionServer.shared
+    @Bindable private var keyboardServer = KeyboardSessionServer.shared
     @State private var confirmClearAudio = false
 
     private var activeInterfaceLanguageName: String {
@@ -144,6 +144,13 @@ struct SettingsView: View {
                             .font(.footnote)
                             .foregroundStyle(DesignTokens.Colors.inkSecondary)
 
+                        Picker(L10n.tr("settings.keyboard.standby_duration"), selection: $keyboardServer.standbyDuration) {
+                            ForEach(KeyboardStandbyDuration.allCases) { duration in
+                                Text(L10n.tr("duration.minutes", duration.minutes)).tag(duration)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
                         AdaptiveRow(spacing: DesignTokens.Spacing.sm) {
                             Button {
                                 Task {
@@ -157,7 +164,7 @@ struct SettingsView: View {
                                 Label(
                                     keyboardServer.isArmed
                                         ? L10n.tr("settings.keyboard.disarm")
-                                        : L10n.tr("settings.keyboard.arm"),
+                                        : L10n.tr("settings.keyboard.arm_minutes", keyboardServer.standbyDuration.minutes),
                                     systemImage: keyboardServer.isArmed ? "power" : "mic.fill"
                                 )
                                 .font(.footnote.weight(.semibold))

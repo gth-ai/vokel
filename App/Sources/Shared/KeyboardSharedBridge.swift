@@ -7,6 +7,30 @@ enum KeyboardBridgeStatus: String, Codable, Equatable, Sendable {
     case transcribing
 }
 
+/// Configurable idle standby duration for VokelKeyboard background audio sessions.
+/// Resets automatically after every completed keyboard dictation.
+enum KeyboardStandbyDuration: Int, CaseIterable, Identifiable, Sendable {
+    case fiveMinutes = 300
+    case fifteenMinutes = 900
+    case thirtyMinutes = 1800
+    case sixtyMinutes = 3600
+
+    static let defaultDuration: KeyboardStandbyDuration = .fifteenMinutes
+    static let defaultsKey = "vokel.keyboardStandbyDurationSeconds"
+
+    var id: Int { rawValue }
+    var minutes: Int { rawValue / 60 }
+
+    static func load(from defaults: UserDefaults = .standard) -> KeyboardStandbyDuration {
+        let saved = defaults.integer(forKey: defaultsKey)
+        return KeyboardStandbyDuration(rawValue: saved) ?? defaultDuration
+    }
+
+    func save(to defaults: UserDefaults = .standard) {
+        defaults.set(rawValue, forKey: Self.defaultsKey)
+    }
+}
+
 struct KeyboardBridgeState: Codable, Equatable, Sendable {
     let stateRevision: UInt64
     let dictationID: String?

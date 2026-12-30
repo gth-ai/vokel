@@ -217,6 +217,47 @@
       }
     },
     "FR/DE + EN/ES/IT/PT": {},
+    "Keyboard Voice": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sprachtastatur"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keyboard Voice"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teclado vocal"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clavier vocal"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tastiera vocale"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teclado vocal"
+          }
+        }
+      }
+    },
     "Opens Vokel and starts or stops local voice dictation. During an active meeting, drops a timestamped marker.": {
       "extractionState": "stale",
       "localizations": {
@@ -1239,6 +1280,129 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ditar com Vokel"
+          }
+        }
+      }
+    },
+    "control.keyboard.description": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aktiviert oder beendet die Offline-Tastaturdiktation im Hintergrund, ohne die aktuelle App zu verlassen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activates or stops offline keyboard dictation in the background without leaving your current app."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activa o detiene el dictado por teclado sin conexión en segundo plano sin salir de tu app actual."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Active ou coupe la dictée clavier hors ligne en arrière-plan sans quitter votre app en cours."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attiva o disattiva la dettatura tastiera offline in background senza lasciare l'app corrente."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ativa ou desativa o ditado do teclado offline em segundo plano sem sair do app atual."
+          }
+        }
+      }
+    },
+    "control.keyboard.display_name": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel-Tastatur (Hintergrund)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel Keyboard (Background)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teclado Vokel (Segundo plano)"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clavier Vokel (Arrière-plan)"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tastiera Vokel (Background)"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teclado Vokel (Segundo plano)"
+          }
+        }
+      }
+    },
+    "control.keyboard.stop_title": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel-Tastatur beenden"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop Vokel Keyboard"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detener teclado Vokel"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couper le clavier Vokel"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ferma tastiera Vokel"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parar teclado Vokel"
           }
         }
       }
@@ -7311,6 +7475,47 @@
         }
       }
     },
+    "keyboard.banner.armed_toast_minutes": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel-Tastatur für %lld Min. aktiv. Kehre zu deiner App zurück, um direkt zu diktieren."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel Keyboard active for %lld min. Return to your app to dictate directly."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teclado Vokel activo durante %lld min. Vuelve a tu app para dictar directamente."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clavier Vokel actif pendant %lld min. Revenez dans votre app pour dicter directement."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tastiera Vokel attiva per %lld min. Torna alla tua app per dettare direttamente."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teclado Vokel ativo por %lld min. Volte ao seu app para ditar diretamente."
+          }
+        }
+      }
+    },
     "keyboard.banner.setup_toast": {
       "extractionState": "manual",
       "localizations": {
@@ -7553,6 +7758,47 @@
           "stringUnit": {
             "state": "translated",
             "value": "Não foi possível compartilhar a sessão local do teclado neste dispositivo (erro das Chaves %lld)."
+          }
+        }
+      }
+    },
+    "keyboard.error.live_activity_required": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aktiviere Live-Aktivitäten für Vokel in den iOS-Einstellungen, um das Diktat im Hintergrund zu starten."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable Live Activities for Vokel in iOS Settings to activate keyboard dictation in the background."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activa Actividades en directo para Vokel en Ajustes de iOS para activar el dictado en segundo plano."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activez Activités en direct pour Vokel dans Réglages iOS afin d'activer la dictée clavier en arrière-plan."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attiva Attività in tempo reale per Vokel nelle Impostazioni iOS per attivare la dettatura in background."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ative Atividades ao Vivo para o Vokel nos Ajustes do iOS para ativar o ditado em segundo plano."
           }
         }
       }
@@ -12309,43 +12555,84 @@
         }
       }
     },
+    "settings.keyboard.arm_minutes": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tastatur aktivieren (%lld Min.)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activate keyboard (%lld min)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activar teclado (%lld min)"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activer le clavier (%lld min)"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attiva tastiera (%lld min)"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ativar teclado (%lld min)"
+          }
+        }
+      }
+    },
     "settings.keyboard.body": {
       "extractionState": "manual",
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Diktiere offline in jeder App (Nachrichten, WhatsApp, Notizen, Claude, X). Aktiviere Vokel unter iOS-Einstellungen > Allgemein > Tastatur > Tastaturen und Vollen Zugriff erlauben (nur für die lokale Brücke zu TinyASR auf dem Gerät, keine Cloud)."
+            "value": "Diktiere offline in jeder App (Nachrichten, Telegram, WhatsApp, Notizen, Mail). Aktiviere Vokel unter Einstellungen > Allgemein > Tastatur > Tastaturen mit Vollem Zugriff (nur lokaler Loopback, null Cloud). Tipp: Füge das Vokel-Tastatur-Steuerelement zum Kontrollzentrum oder zur Aktionstaste hinzu, um im Hintergrund zu aktivieren, ohne deine App zu verlassen."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dictate offline into any app (Messages, WhatsApp, Notes, Claude, X). Enable Vokel under iOS Settings > General > Keyboard > Keyboards and turn on Allow Full Access (used strictly for local on-device loopback to TinyASR, zero cloud)."
+            "value": "Dictate offline into any app (Messages, Telegram, WhatsApp, Notes, Mail). Enable Vokel under iOS Settings > General > Keyboard > Keyboards with Allow Full Access (strictly local loopback, zero cloud). Tip: add the Vokel Keyboard control to Control Center or the Action Button to activate in the background without leaving your current app."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dicta sin conexión en cualquier app (Mensajes, WhatsApp, Notas, Claude, X). Activa Vokel en Ajustes > General > Teclado > Teclados y activa Permitir acceso completo (solo puente local en el dispositivo hacia TinyASR, cero nube)."
+            "value": "Dicta sin conexión en cualquier app (Mensajes, Telegram, WhatsApp, Notas, Correo). Activa Vokel en Ajustes > General > Teclado > Teclados con Permitir acceso completo (solo bucle local, cero nube). Consejo: añade el control Teclado Vokel al Centro de control o al botón Acción para activarlo en segundo plano sin salir de tu app."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dictez hors ligne dans n'importe quelle app (Messages, WhatsApp, Notes, Claude, X). Activez Vokel dans Réglages iOS > Général > Clavier > Claviers puis Autoriser l'accès complet (utilisé uniquement pour le pont local sur l'appareil vers TinyASR, zéro cloud)."
+            "value": "Dictez hors ligne dans n'importe quelle app (Messages, Telegram, WhatsApp, Notes, Mail). Activez Vokel dans Réglages > Général > Clavier > Claviers avec Autoriser l'accès complet (pont local uniquement, zéro cloud). Astuce : ajoutez le contrôle Clavier Vokel au Centre de contrôle ou au bouton Action pour l'activer en arrière-plan sans quitter votre app."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Detta offline in qualsiasi app (Messaggi, WhatsApp, Note, Claude, X). Attiva Vokel in Impostazioni > Generali > Tastiera > Tastiere e Consenti accesso completo (solo ponte locale sul dispositivo verso TinyASR, zero cloud)."
+            "value": "Detta offline in qualsiasi app (Messaggi, Telegram, WhatsApp, Note, Mail). Attiva Vokel in Impostazioni > Generali > Tastiera > Tastiere con Consenti accesso completo (solo loopback locale, zero cloud). Suggerimento: aggiungi il controllo Tastiera Vokel al Centro di controllo o al tasto Azione per attivarlo in background senza uscire dall'app."
           }
         },
         "pt": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dite offline em qualquer app (Mensagens, WhatsApp, Notas, Claude, X). Ative o Vokel em Ajustes > Geral > Teclado > Teclados e Permitir Acesso Total (usado apenas para a ponte local no dispositivo para o TinyASR, zero nuvem)."
+            "value": "Dite offline em qualquer app (Mensagens, Telegram, WhatsApp, Notas, Mail). Ative o Vokel em Ajustes > Geral > Teclado > Teclados com Permitir Acesso Total (apenas loopback local, zero nuvem). Dica: adicione o controle Teclado Vokel à Central de Controle ou ao Botão de Ação para ativar em segundo plano sem sair do seu app."
           }
         }
       }
@@ -12428,6 +12715,47 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ajustes iOS"
+          }
+        }
+      }
+    },
+    "settings.keyboard.standby_duration": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tastatur-Standby"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keyboard standby"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Espera del teclado"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Veille du clavier"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standby tastiera"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Espera do teclado"
           }
         }
       }
