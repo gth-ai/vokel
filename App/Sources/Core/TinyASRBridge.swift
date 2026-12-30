@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import TinyASR
 
@@ -26,6 +27,21 @@ struct TinyASRResult: Sendable {
     let resolvedLanguage: String
     let detectedConfidence: Float?
     let processingSeconds: Double
+    let segments: [MeetingSegment]
+
+    init(
+        text: String,
+        resolvedLanguage: String,
+        detectedConfidence: Float?,
+        processingSeconds: Double,
+        segments: [MeetingSegment] = []
+    ) {
+        self.text = text
+        self.resolvedLanguage = resolvedLanguage
+        self.detectedConfidence = detectedConfidence
+        self.processingSeconds = processingSeconds
+        self.segments = segments
+    }
 }
 
 struct LiveTranscriptUpdate: Sendable, Equatable {
@@ -35,6 +51,7 @@ struct LiveTranscriptUpdate: Sendable, Equatable {
     let didRefineCommit: Bool
     let newCommittedDelta: String?
     let didSwitchLanguage: Bool
+    let canonicalSegments: [MeetingSegment]
 
     init(
         committedText: String,
@@ -42,7 +59,8 @@ struct LiveTranscriptUpdate: Sendable, Equatable {
         resolvedLanguage: String,
         didRefineCommit: Bool,
         newCommittedDelta: String? = nil,
-        didSwitchLanguage: Bool = false
+        didSwitchLanguage: Bool = false,
+        canonicalSegments: [MeetingSegment] = []
     ) {
         self.committedText = committedText
         self.partialText = partialText
@@ -50,6 +68,7 @@ struct LiveTranscriptUpdate: Sendable, Equatable {
         self.didRefineCommit = didRefineCommit
         self.newCommittedDelta = newCommittedDelta
         self.didSwitchLanguage = didSwitchLanguage
+        self.canonicalSegments = canonicalSegments
     }
 
     var combinedText: String {
@@ -60,6 +79,15 @@ struct LiveTranscriptUpdate: Sendable, Equatable {
         let sep = TinyASRFormatter.isSpacelessLanguage(resolvedLanguage) ? "" : " "
         return c + sep + p
     }
+}
+
+struct SessionEventMetrics: Sendable {
+    let didRefineCommit: Bool
+    let didReplaceCommitted: Bool
+    let sawEndOfUtterance: Bool
+    let commitStartTime: Double?
+    let latestCommittedEndTime: Double?
+    let committedDeltaPieces: [String]
 }
 
 enum TinyASRFormatter {
@@ -96,27 +124,69 @@ enum TinyASRFormatter {
         open: inout [String],
         tail: inout [String]
     ) -> Bool {
+        applySessionEventsTimed(json, committed: &committed, open: &open, tail: &tail).didRefineCommit
+    }
+
+    /// Parses TinyASR streaming events including native word `start`/`end` timestamps and `eou` turn boundaries.
+    static func applySessionEventsTimed(
+        _ json: String,
+        committed: inout [String],
+        open: inout [String],
+        tail: inout [String],
+        maxEndTime: Double? = nil
+    ) -> SessionEventMetrics {
         guard let data = json.data(using: .utf8),
               let events = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-            return false
+            return SessionEventMetrics(
+                didRefineCommit: false,
+                didReplaceCommitted: false,
+                sawEndOfUtterance: false,
+                commitStartTime: nil,
+                latestCommittedEndTime: nil,
+                committedDeltaPieces: []
+            )
         }
         var didRefine = false
+        var didReplace = false
+        var sawEOU = false
+        var firstCommitStart: Double?
+        var latestEnd: Double?
+        var deltaPieces: [String] = []
+
         for event in events {
             guard let type = event["type"] as? String else { continue }
             switch type {
             case "commit":
                 if let words = event["words"] as? [[String: Any]], !words.isEmpty {
-                    appendWordObjects(words, into: &committed)
+                    let filtered = filterWords(words, maxEndTime: maxEndTime)
+                    guard !filtered.isEmpty else { continue }
+                    if firstCommitStart == nil, let start = extractDouble(filtered.first?["start"]) {
+                        firstCommitStart = start
+                    }
+                    if let end = extractDouble(filtered.last?["end"]) {
+                        latestEnd = max(latestEnd ?? end, end)
+                    }
+                    appendWordObjects(filtered, into: &committed)
+                    appendWordObjects(filtered, into: &deltaPieces)
                     didRefine = true
                 }
             case "replace":
                 if let words = event["words"] as? [[String: Any]] {
+                    let filtered = filterWords(words, maxEndTime: maxEndTime)
                     var replaced: [String] = []
-                    appendWordObjects(words, into: &replaced)
+                    appendWordObjects(filtered, into: &replaced)
+                    if let start = extractDouble(filtered.first?["start"]) {
+                        firstCommitStart = firstCommitStart ?? start
+                    }
+                    if let end = extractDouble(filtered.last?["end"]) {
+                        latestEnd = max(latestEnd ?? end, end)
+                    }
                     committed = replaced
                     open.removeAll(keepingCapacity: true)
                     tail.removeAll(keepingCapacity: true)
+                    deltaPieces = replaced
                     didRefine = true
+                    didReplace = true
                 }
             case "partial":
                 var nextOpen: [String] = []
@@ -129,22 +199,50 @@ enum TinyASRFormatter {
                 }
                 open = nextOpen
                 tail = nextTail
+            case "eou":
+                let prob = extractDouble(event["p"]) ?? 0
+                if prob > 0.5 {
+                    sawEOU = true
+                }
             default:
                 break
             }
         }
-        return didRefine
+        return SessionEventMetrics(
+            didRefineCommit: didRefine,
+            didReplaceCommitted: didReplace,
+            sawEndOfUtterance: sawEOU,
+            commitStartTime: firstCommitStart,
+            latestCommittedEndTime: latestEnd,
+            committedDeltaPieces: deltaPieces
+        )
+    }
+
+    private static func filterWords(_ words: [[String: Any]], maxEndTime: Double?) -> [[String: Any]] {
+        guard let maxEndTime else { return words }
+        return words.filter { obj in
+            guard let start = extractDouble(obj["start"]) else { return true }
+            return start < maxEndTime
+        }
+    }
+
+    private static func extractDouble(_ raw: Any?) -> Double? {
+        if let d = raw as? Double { return d }
+        if let n = raw as? NSNumber { return n.doubleValue }
+        return nil
     }
 }
 
 /// Thread-safe actor owning TinyASR and TinyLID C pointers.
-/// Supports both real-time streaming sessions (with continuous beam-search commit refinement
-/// and optional multi-language turn-by-turn code-switching) and full-context chunked file decoding.
+/// Shared across Dictate and Meeting controllers so the ~70 MB multi-pack model cache is never duplicated.
 actor TinyASREngine {
+    static let shared = TinyASREngine()
+
     private var loadedPacks: [String: OpaquePointer] = [:]
     private var lidModel: OpaquePointer?
     private let fileBeam: UInt32 = 12
     private let liveBeam: UInt32 = 8
+    private let leadSilenceSeconds: Double = 0.2
     private let modelsDirectory: URL
 
     // Active live streaming session state
@@ -154,20 +252,35 @@ actor TinyASREngine {
     private var liveOpen: [String] = []
     private var liveTail: [String] = []
     private var lastEmittedCommittedSnapshot = ""
+
+    // Canonical segment timeline (single source of truth shared by live preview, history, and export)
+    private var archivedSegments: [MeetingSegment] = []
+    private var currentSessionSegments: [MeetingSegment] = []
+    private var sessionAudioOffsetSeconds: Double = 0
+    private var totalAudioSamplesReceived: Int64 = 0
+    private var currentSessionSamplesPushed: Int64 = 0
+
+    // Initial Auto-LID staging (waits for actual speech before locking language)
     private var awaitingAutoLID = false
     private var pendingAutoBuffer: [Float] = []
+    private var pendingAutoSpeechSamples: Int = 0
     private var pendingAutoFallback = "fr"
     private var pendingAutoContext: String?
     private var pendingAutoVocabulary: [String] = []
 
-    // Multilingual continuous code-switching state (used in Meeting Mode Auto)
+    // Multilingual continuous code-switching state with 2-probe hysteresis (Meeting Mode Auto)
     private var liveCandidateCodes: [String] = ["fr", "en"]
     private var liveContinuousSwitching = false
-    private var archivedSessionTranscripts: [String] = []
     private var activeTurnSamples: [Float] = []
+    private var activeTurnStartGlobalSeconds: Double = 0
+    private var activeTurnStartInSessionSeconds: Double = 0
     private var samplesSinceLastLIDProbe = 0
     private var trailingSilenceSamples = 0
     private var turnHadSpeech = false
+    private var sawRecentEOU = false
+    private var pendingSwitchCandidateCode: String?
+    private var pendingSwitchAgreementCount = 0
+    private var lastSwitchAudioSeconds: Double = -100
 
     init(modelsDirectory: URL? = nil) {
         if let modelsDirectory {
@@ -278,7 +391,7 @@ actor TinyASREngine {
         return (fallback, nil)
     }
 
-    // MARK: - Real-time Streaming Session (continuous beam-search refinement)
+    // MARK: - Real-time Streaming Session (transactional C lifecycle, native word timestamps, lossless code-switching)
 
     private func resetLiveState() {
         if let s = liveSession {
@@ -290,51 +403,72 @@ actor TinyASREngine {
         liveOpen.removeAll(keepingCapacity: false)
         liveTail.removeAll(keepingCapacity: false)
         lastEmittedCommittedSnapshot = ""
+        archivedSegments.removeAll(keepingCapacity: false)
+        currentSessionSegments.removeAll(keepingCapacity: false)
+        sessionAudioOffsetSeconds = 0
+        totalAudioSamplesReceived = 0
+        currentSessionSamplesPushed = 0
         awaitingAutoLID = false
         pendingAutoBuffer.removeAll(keepingCapacity: false)
+        pendingAutoSpeechSamples = 0
         liveCandidateCodes = ["fr", "en"]
         liveContinuousSwitching = false
-        archivedSessionTranscripts.removeAll(keepingCapacity: false)
         activeTurnSamples.removeAll(keepingCapacity: false)
+        activeTurnStartGlobalSeconds = 0
+        activeTurnStartInSessionSeconds = 0
         samplesSinceLastLIDProbe = 0
         trailingSilenceSamples = 0
         turnHadSpeech = false
+        sawRecentEOU = false
+        pendingSwitchCandidateCode = nil
+        pendingSwitchAgreementCount = 0
+        lastSwitchAudioSeconds = -100
     }
 
+    /// Transactionally creates a new TinyASR session BEFORE freeing the outgoing one (prevents use-after-free).
     private func openLiveSession(
         resolvedCode: String,
+        audioStartOffsetSeconds: Double,
         contextText: String?,
         vocabulary: [String]
     ) throws {
-        if let existing = liveSession {
-            tinyasr_session_free(existing)
-            liveSession = nil
-        }
         let packName = DictationLanguage.modelPack(forResolvedCode: resolvedCode)
         let model = try ensurePackLoaded(packName)
 
         var err = [CChar](repeating: 0, count: 512)
-        guard let session = tinyasr_session_new(model, resolvedCode, nil, liveBeam, 0, &err, err.count) else {
+        guard let newSession = tinyasr_session_new(model, resolvedCode, nil, liveBeam, 0, &err, err.count) else {
             throw TinyASRError.decodeFailed(String(cString: err))
         }
 
+        // Per tinyasr.h: `title` has highest biasing priority -> pass personal vocabulary there,
+        // and conversational context in `description`.
+        let vocabArg = vocabulary.isEmpty ? nil : vocabulary.joined(separator: "\n")
         let trimmedContext = contextText?.trimmingCharacters(in: .whitespacesAndNewlines)
         let ctxArg = (trimmedContext?.isEmpty ?? true) ? nil : String(trimmedContext!.suffix(500))
-        let vocabArg = vocabulary.isEmpty ? nil : vocabulary.joined(separator: "\n")
-        if ctxArg != nil || vocabArg != nil {
-            tinyasr_session_set_context(session, nil, ctxArg, vocabArg, 0)
+        if vocabArg != nil || ctxArg != nil {
+            tinyasr_session_set_context(newSession, vocabArg, ctxArg, nil, 0)
         }
 
-        liveSession = session
+        // Commit swap: only free the previous session AFTER the new one is fully ready.
+        let previousSession = liveSession
+        liveSession = newSession
         liveLanguageCode = resolvedCode
         liveCommitted.removeAll(keepingCapacity: true)
         liveOpen.removeAll(keepingCapacity: true)
         liveTail.removeAll(keepingCapacity: true)
+        currentSessionSegments.removeAll(keepingCapacity: true)
         lastEmittedCommittedSnapshot = ""
+        sessionAudioOffsetSeconds = max(0, audioStartOffsetSeconds)
+        currentSessionSamplesPushed = 0
 
-        let lead = [Float](repeating: 0, count: 3200) // 0.2 s lead silence
+        if let previousSession {
+            tinyasr_session_free(previousSession)
+        }
+
+        let leadCount = Int(leadSilenceSeconds * 16_000.0)
+        let lead = [Float](repeating: 0, count: leadCount)
         lead.withUnsafeBufferPointer { buf in
-            _ = tinyasr_session_push(session, buf.baseAddress, buf.count)
+            _ = tinyasr_session_push(newSession, buf.baseAddress, buf.count)
         }
     }
 
@@ -358,7 +492,6 @@ actor TinyASREngine {
         if language == .auto {
             _ = try ensureLIDLoaded()
             if liveContinuousSwitching {
-                // Preload all packs required for active meeting languages so mid-meeting switches take < 5 ms.
                 let packs = Set(normalizedCandidates.map { DictationLanguage.modelPack(forResolvedCode: $0) })
                 for pack in packs {
                     _ = try ensurePackLoaded(pack)
@@ -368,8 +501,51 @@ actor TinyASREngine {
             return nil
         }
 
-        try openLiveSession(resolvedCode: language.rawValue, contextText: contextText, vocabulary: vocabulary)
+        try openLiveSession(
+            resolvedCode: language.rawValue,
+            audioStartOffsetSeconds: 0,
+            contextText: contextText,
+            vocabulary: vocabulary
+        )
         return language.rawValue
+    }
+
+    /// Flushes and cleanly resets the current acoustic turn on manual pause or phone interruption
+    /// so post-call speech never merges acoustically with pre-call speech or stale LID buffers.
+    func flushCurrentTurnOnPause() -> LiveTranscriptUpdate? {
+        guard let session = liveSession, let lang = liveLanguageCode else {
+            activeTurnSamples.removeAll(keepingCapacity: true)
+            turnHadSpeech = false
+            samplesSinceLastLIDProbe = 0
+            pendingSwitchCandidateCode = nil
+            pendingSwitchAgreementCount = 0
+            return nil
+        }
+
+        let pauseSilence = [Float](repeating: 0, count: 11_200) // 0.7 s flush silence
+        var didRefine = false
+        pauseSilence.withUnsafeBufferPointer { buf in
+            if let raw = tinyasr_session_push(session, buf.baseAddress, buf.count) {
+                let metrics = TinyASRFormatter.applySessionEventsTimed(
+                    String(cString: raw),
+                    committed: &liveCommitted,
+                    open: &liveOpen,
+                    tail: &liveTail
+                )
+                if metrics.didRefineCommit {
+                    didRefine = true
+                    recordCanonicalCommit(metrics: metrics, lang: lang)
+                }
+            }
+        }
+        activeTurnSamples.removeAll(keepingCapacity: true)
+        turnHadSpeech = false
+        samplesSinceLastLIDProbe = 0
+        trailingSilenceSamples = 16_000
+        sawRecentEOU = true
+        pendingSwitchCandidateCode = nil
+        pendingSwitchAgreementCount = 0
+        return makeLiveSnapshot(lang: lang, didRefineCommit: didRefine, didSwitchLanguage: false)
     }
 
     private static func normalizeCandidates(_ codes: [String], fallback: String) -> [String] {
@@ -390,12 +566,27 @@ actor TinyASREngine {
 
     func pushLiveAudio(_ samples: [Float]) throws -> LiveTranscriptUpdate? {
         guard !samples.isEmpty else { return nil }
+        let chunkStartGlobalSeconds = Double(totalAudioSamplesReceived) / 16_000.0
+        totalAudioSamplesReceived += Int64(samples.count)
 
         if awaitingAutoLID {
+            let speechNow = hasSpeechEnergy(samples)
+            if speechNow {
+                pendingAutoSpeechSamples += samples.count
+            }
             pendingAutoBuffer.append(contentsOf: samples)
-            let hasEnoughForFastLID = pendingAutoBuffer.count >= 24_000 && hasSpeechEnergy(pendingAutoBuffer)
-            let reachedMaxWait = pendingAutoBuffer.count >= 40_000
-            guard hasEnoughForFastLID || reachedMaxWait else {
+
+            // Never lock the wrong language during leading silence before the user speaks!
+            if pendingAutoSpeechSamples == 0 {
+                if pendingAutoBuffer.count > 8_000 { // Keep only 0.5 s leading silence
+                    pendingAutoBuffer.removeFirst(pendingAutoBuffer.count - 8_000)
+                }
+                return nil
+            }
+
+            let hasEnoughSpeech = pendingAutoSpeechSamples >= 19_200 // >= 1.2 s of real speech
+            let reachedWindowWithSpeech = pendingAutoSpeechSamples >= 8_000 && pendingAutoBuffer.count >= 40_000
+            guard hasEnoughSpeech || reachedWindowWithSpeech else {
                 return nil
             }
 
@@ -406,24 +597,35 @@ actor TinyASREngine {
                 fallback: pendingAutoFallback
             )
             awaitingAutoLID = false
+            let replay = pendingAutoBuffer
+            let startOffset = max(0, (Double(totalAudioSamplesReceived) - Double(replay.count)) / 16_000.0)
+            pendingAutoBuffer.removeAll(keepingCapacity: false)
+            pendingAutoSpeechSamples = 0
+
             try openLiveSession(
                 resolvedCode: detected.code,
+                audioStartOffsetSeconds: startOffset,
                 contextText: pendingAutoContext,
                 vocabulary: pendingAutoVocabulary
             )
-            let replay = pendingAutoBuffer
-            pendingAutoBuffer.removeAll(keepingCapacity: false)
             if liveContinuousSwitching {
-                activeTurnSamples = Array(replay.suffix(96_000))
-                turnHadSpeech = hasSpeechEnergy(activeTurnSamples)
+                activeTurnSamples = Array(replay.suffix(48_000))
+                activeTurnStartGlobalSeconds = max(0, (Double(totalAudioSamplesReceived) - Double(activeTurnSamples.count)) / 16_000.0)
+                activeTurnStartInSessionSeconds = 0
+                turnHadSpeech = true
                 samplesSinceLastLIDProbe = 0
                 trailingSilenceSamples = 0
+                lastSwitchAudioSeconds = startOffset
             }
             return pushToOpenSession(replay, didSwitchLanguage: false)
         }
 
         if liveContinuousSwitching, let currentLang = liveLanguageCode {
-            if let switchedUpdate = try handleContinuousLanguageSwitching(incoming: samples, currentLang: currentLang) {
+            if let switchedUpdate = try handleContinuousLanguageSwitching(
+                incoming: samples,
+                chunkStartGlobalSeconds: chunkStartGlobalSeconds,
+                currentLang: currentLang
+            ) {
                 return switchedUpdate
             }
         }
@@ -432,42 +634,60 @@ actor TinyASREngine {
     }
 
     /// Monitors per-turn speech segments during a multilingual meeting and switches the active TinyASR
-    /// session cleanly when `TinyLID` detects a high-confidence language change.
+    /// session cleanly when `TinyLID` confirms a language change (2-probe hysteresis or >= 0.88 at pause/EOU).
     private func handleContinuousLanguageSwitching(
         incoming samples: [Float],
+        chunkStartGlobalSeconds: Double,
         currentLang: String
     ) throws -> LiveTranscriptUpdate? {
         let speechNow = hasSpeechEnergy(samples)
         if speechNow {
-            // Any pause >= 0.4 s cleanly separates the previous speaker/turn from the new one,
-            // preventing the prior language from contaminating TinyLID on the new speaker.
-            if trailingSilenceSamples >= 6_400 {
+            // A pause >= 0.4 s or a TinyASR end-of-utterance event cleanly starts a new candidate turn.
+            if trailingSilenceSamples >= 6_400 || (sawRecentEOU && trailingSilenceSamples >= 3_200) {
                 activeTurnSamples.removeAll(keepingCapacity: true)
+                activeTurnStartGlobalSeconds = chunkStartGlobalSeconds
+                activeTurnStartInSessionSeconds = leadSilenceSeconds + (Double(currentSessionSamplesPushed) / 16_000.0)
                 samplesSinceLastLIDProbe = 0
+                sawRecentEOU = false
+                pendingSwitchCandidateCode = nil
+                pendingSwitchAgreementCount = 0
+            } else if activeTurnSamples.isEmpty {
+                activeTurnStartGlobalSeconds = chunkStartGlobalSeconds
+                activeTurnStartInSessionSeconds = leadSilenceSeconds + (Double(currentSessionSamplesPushed) / 16_000.0)
             }
             trailingSilenceSamples = 0
             turnHadSpeech = true
             activeTurnSamples.append(contentsOf: samples)
-            if activeTurnSamples.count > 48_000 { // Keep bounded to latest 3.0 s of active speech
-                activeTurnSamples.removeFirst(activeTurnSamples.count - 48_000)
+            if activeTurnSamples.count > 64_000 { // Keep bounded to latest 4.0 s of active speech
+                let dropped = activeTurnSamples.count - 64_000
+                activeTurnSamples.removeFirst(dropped)
+                let droppedSec = Double(dropped) / 16_000.0
+                activeTurnStartGlobalSeconds += droppedSec
+                activeTurnStartInSessionSeconds += droppedSec
             }
             samplesSinceLastLIDProbe += samples.count
         } else {
             trailingSilenceSamples += samples.count
-            // If a short phrase ends cleanly on a pause (~0.5 s) before the 1.5 s mid-turn probe fired,
-            // probe it once right before finalizing the pause.
+            // On a pause (~0.5 s) after a short turn, probe once before committing/resetting.
             if trailingSilenceSamples >= 8_000 && turnHadSpeech && activeTurnSamples.count >= 16_000 && samplesSinceLastLIDProbe >= 8_000 {
-                if let switched = try probeAndSwitchIfNeeded(currentLang: currentLang, confidenceThreshold: 0.72) {
+                if let switched = try probeAndSwitchIfNeeded(
+                    currentLang: currentLang,
+                    atTurnBoundary: true,
+                    currentAudioSeconds: chunkStartGlobalSeconds
+                ) {
                     return switched
                 }
             }
         }
 
-        // Mid-turn proactive LID probe once >= 1.25 s of fresh speech accumulated in the current turn.
-        if turnHadSpeech && activeTurnSamples.count >= 20_000 && samplesSinceLastLIDProbe >= 16_000 {
-            let atCleanStart = liveOpen.isEmpty && liveTail.isEmpty
-            let threshold: Float = atCleanStart ? 0.66 : 0.72
-            if let switched = try probeAndSwitchIfNeeded(currentLang: currentLang, confidenceThreshold: threshold) {
+        // Mid-turn proactive LID probe once >= 1.25 s of speech accumulated in the current turn.
+        if turnHadSpeech && activeTurnSamples.count >= 20_000 && samplesSinceLastLIDProbe >= 12_800 {
+            let atBoundary = sawRecentEOU || (liveOpen.isEmpty && liveTail.isEmpty)
+            if let switched = try probeAndSwitchIfNeeded(
+                currentLang: currentLang,
+                atTurnBoundary: atBoundary,
+                currentAudioSeconds: chunkStartGlobalSeconds
+            ) {
                 return switched
             }
         }
@@ -477,36 +697,94 @@ actor TinyASREngine {
 
     private func probeAndSwitchIfNeeded(
         currentLang: String,
-        confidenceThreshold: Float
+        atTurnBoundary: Bool,
+        currentAudioSeconds: Double
     ) throws -> LiveTranscriptUpdate? {
         samplesSinceLastLIDProbe = 0
+        // Cooldown prevents rapid ping-ponging on loanwords or accents.
+        guard (currentAudioSeconds - lastSwitchAudioSeconds) >= 1.2 else {
+            return nil
+        }
+
         let candidatesCSV = liveCandidateCodes.joined(separator: ",")
         let detected = try detectLanguage(
             samples: activeTurnSamples,
             candidates: candidatesCSV,
             fallback: currentLang
         )
-        guard detected.code != currentLang,
-              (detected.confidence ?? 0) >= confidenceThreshold else {
+        let prob = detected.confidence ?? 0
+        guard detected.code != currentLang else {
+            pendingSwitchCandidateCode = nil
+            pendingSwitchAgreementCount = 0
             return nil
         }
 
-        // Archive previously committed text from the outgoing language session before switching.
-        let outgoingCommitted = TinyASRFormatter.format(pieces: liveCommitted, languageCode: currentLang)
-        if !outgoingCommitted.isEmpty {
-            archivedSessionTranscripts.append(outgoingCommitted)
+        // Hysteresis: require 2 agreeing probes (>= 0.70) OR 1 very high confidence probe (>= 0.88) at a clean turn boundary.
+        if pendingSwitchCandidateCode == detected.code {
+            pendingSwitchAgreementCount += 1
+        } else {
+            pendingSwitchCandidateCode = detected.code
+            pendingSwitchAgreementCount = 1
+        }
+
+        let confirmed = (pendingSwitchAgreementCount >= 2 && prob >= 0.70)
+            || (atTurnBoundary && prob >= 0.88)
+        guard confirmed else {
+            return nil
+        }
+
+        // Lossless boundary flush: finalize outgoing session and keep ONLY words ending BEFORE the new speaker's turn
+        // so prior uncommitted words are never dropped and new-speaker words are never duplicated.
+        if let outgoing = liveSession {
+            if let raw = tinyasr_session_finish(outgoing) {
+                let cutoff = max(0, activeTurnStartInSessionSeconds - 0.05)
+                let metrics = TinyASRFormatter.applySessionEventsTimed(
+                    String(cString: raw),
+                    committed: &liveCommitted,
+                    open: &liveOpen,
+                    tail: &liveTail,
+                    maxEndTime: cutoff
+                )
+                if metrics.didRefineCommit {
+                    recordCanonicalCommit(metrics: metrics, lang: currentLang)
+                }
+            }
+        }
+
+        // Remove any wrong-language segment committed during the new speaker's opening LID window
+        // before archiving the outgoing language session.
+        let pruneCutoff = max(0, activeTurnStartGlobalSeconds - 0.05)
+        currentSessionSegments.removeAll { $0.timestamp >= pruneCutoff }
+
+        // Archive all canonical segments produced by the outgoing language session.
+        if !currentSessionSegments.isEmpty {
+            archivedSegments.append(contentsOf: currentSessionSegments)
+        } else {
+            let fallbackText = TinyASRFormatter.format(pieces: liveCommitted, languageCode: currentLang)
+            if !fallbackText.isEmpty && sessionAudioOffsetSeconds < pruneCutoff {
+                archivedSegments.append(MeetingSegment(timestamp: sessionAudioOffsetSeconds, text: fallbackText, languageCode: currentLang))
+            }
         }
 
         let replayAudio = activeTurnSamples
+        let replayStartOffset = activeTurnStartGlobalSeconds
+
         try openLiveSession(
             resolvedCode: detected.code,
+            audioStartOffsetSeconds: replayStartOffset,
             contextText: pendingAutoContext,
             vocabulary: pendingAutoVocabulary
         )
 
-        activeTurnSamples = Array(replayAudio.suffix(48_000))
+        lastSwitchAudioSeconds = currentAudioSeconds
+        pendingSwitchCandidateCode = nil
+        pendingSwitchAgreementCount = 0
+        activeTurnSamples = Array(replayAudio.suffix(64_000))
+        activeTurnStartGlobalSeconds = replayStartOffset
+        activeTurnStartInSessionSeconds = leadSilenceSeconds
         samplesSinceLastLIDProbe = 0
         trailingSilenceSamples = 0
+        sawRecentEOU = false
         return pushToOpenSession(replayAudio, didSwitchLanguage: true)
     }
 
@@ -521,27 +799,58 @@ actor TinyASREngine {
             var offset = 0
             while offset < buf.count {
                 let count = min(step, buf.count - offset)
+                currentSessionSamplesPushed += Int64(count)
                 if let raw = tinyasr_session_push(session, base + offset, count) {
                     let json = String(cString: raw)
-                    if TinyASRFormatter.applySessionEventsJSON(
+                    let metrics = TinyASRFormatter.applySessionEventsTimed(
                         json,
                         committed: &liveCommitted,
                         open: &liveOpen,
                         tail: &liveTail
-                    ) {
+                    )
+                    if metrics.sawEndOfUtterance {
+                        sawRecentEOU = true
+                    }
+                    if metrics.didRefineCommit {
                         didRefine = true
+                        recordCanonicalCommit(metrics: metrics, lang: lang)
                     }
                 }
                 offset += count
             }
         }
-        if didRefine && liveContinuousSwitching && liveOpen.isEmpty && liveTail.isEmpty {
-            // Current turn committed cleanly; next speech starts a fresh turn buffer.
+        if didRefine && liveContinuousSwitching && liveOpen.isEmpty && liveTail.isEmpty && trailingSilenceSamples >= 4_800 {
             activeTurnSamples.removeAll(keepingCapacity: true)
             turnHadSpeech = false
             samplesSinceLastLIDProbe = 0
+            pendingSwitchCandidateCode = nil
+            pendingSwitchAgreementCount = 0
         }
         return makeLiveSnapshot(lang: lang, didRefineCommit: didRefine, didSwitchLanguage: didSwitchLanguage)
+    }
+
+    private func recordCanonicalCommit(metrics: SessionEventMetrics, lang: String) {
+        if metrics.didReplaceCommitted {
+            let replacedText = TinyASRFormatter.format(pieces: liveCommitted, languageCode: lang)
+            guard !replacedText.isEmpty else { return }
+            let startTS = currentSessionSegments.first?.timestamp
+                ?? resolvedAudioTimestamp(wordStart: metrics.commitStartTime)
+            currentSessionSegments = [MeetingSegment(timestamp: startTS, text: replacedText, languageCode: lang)]
+            return
+        }
+
+        let deltaText = TinyASRFormatter.format(pieces: metrics.committedDeltaPieces, languageCode: lang)
+        guard !deltaText.isEmpty else { return }
+        let ts = resolvedAudioTimestamp(wordStart: metrics.commitStartTime)
+        currentSessionSegments.append(MeetingSegment(timestamp: ts, text: deltaText, languageCode: lang))
+    }
+
+    private func resolvedAudioTimestamp(wordStart: Double?) -> Double {
+        if let wordStart {
+            return max(0, sessionAudioOffsetSeconds + max(0, wordStart - leadSilenceSeconds))
+        }
+        let pushedSec = Double(currentSessionSamplesPushed) / 16_000.0
+        return max(0, sessionAudioOffsetSeconds + max(0, pushedSec - 1.0))
     }
 
     func finishLiveSession(
@@ -553,57 +862,86 @@ actor TinyASREngine {
     ) throws -> TinyASRResult {
         let started = CFAbsoluteTimeGetCurrent()
 
-        if let session = liveSession, let lang = liveLanguageCode {
+        if let initialLang = liveLanguageCode, liveSession != nil {
             // In multilingual mode, verify the final uncommitted turn before finalizing in case
-            // the meeting ended right after a short phrase in a different language.
+            // the meeting ended right after a phrase in a different language.
             if liveContinuousSwitching && turnHadSpeech && activeTurnSamples.count >= 16_000 {
-                _ = try? probeAndSwitchIfNeeded(currentLang: lang, confidenceThreshold: 0.72)
+                let nowSec = Double(totalAudioSamplesReceived) / 16_000.0
+                _ = try? probeAndSwitchIfNeeded(
+                    currentLang: initialLang,
+                    atTurnBoundary: true,
+                    currentAudioSeconds: nowSec
+                )
             }
 
-            let activeSession = liveSession ?? session
-            let activeLang = liveLanguageCode ?? lang
-            let tailSilence = [Float](repeating: 0, count: 9600) // 0.6 s trailing silence
-            tailSilence.withUnsafeBufferPointer { buf in
-                if let raw = tinyasr_session_push(activeSession, buf.baseAddress, buf.count) {
-                    _ = TinyASRFormatter.applySessionEventsJSON(
+            // Re-read the active session pointer safely (never fall back to a freed C pointer).
+            if let activeSession = liveSession, let activeLang = liveLanguageCode {
+                let tailSilence = [Float](repeating: 0, count: 9600) // 0.6 s trailing silence
+                tailSilence.withUnsafeBufferPointer { buf in
+                    if let raw = tinyasr_session_push(activeSession, buf.baseAddress, buf.count) {
+                        let metrics = TinyASRFormatter.applySessionEventsTimed(
+                            String(cString: raw),
+                            committed: &liveCommitted,
+                            open: &liveOpen,
+                            tail: &liveTail
+                        )
+                        if metrics.didRefineCommit {
+                            recordCanonicalCommit(metrics: metrics, lang: activeLang)
+                        }
+                    }
+                }
+                if let raw = tinyasr_session_finish(activeSession) {
+                    let metrics = TinyASRFormatter.applySessionEventsTimed(
                         String(cString: raw),
                         committed: &liveCommitted,
                         open: &liveOpen,
                         tail: &liveTail
                     )
+                    if metrics.didRefineCommit {
+                        recordCanonicalCommit(metrics: metrics, lang: activeLang)
+                    }
                 }
-            }
-            if let raw = tinyasr_session_finish(activeSession) {
-                _ = TinyASRFormatter.applySessionEventsJSON(
-                    String(cString: raw),
-                    committed: &liveCommitted,
-                    open: &liveOpen,
-                    tail: &liveTail
-                )
-            }
-            let committedText = TinyASRFormatter.format(pieces: liveCommitted, languageCode: activeLang)
-            let residualPartial = TinyASRFormatter.format(pieces: liveOpen + liveTail, languageCode: activeLang)
-            let currentSessionFinal = committedText.isEmpty ? residualPartial : committedText
-            var combinedSections = archivedSessionTranscripts
-            if !currentSessionFinal.isEmpty {
-                combinedSections.append(currentSessionFinal)
-            }
-            let finalLive = combinedSections.joined(separator: "\n\n")
-            resetLiveState()
 
-            if !finalLive.isEmpty {
-                return TinyASRResult(
-                    text: finalLive,
-                    resolvedLanguage: activeLang,
-                    detectedConfidence: nil,
-                    processingSeconds: CFAbsoluteTimeGetCurrent() - started
-                )
+                // Include any residual partial tail if finish didn't emit a commit for it.
+                let residualPartial = TinyASRFormatter.format(pieces: liveOpen + liveTail, languageCode: activeLang)
+                if !residualPartial.isEmpty && !(currentSessionSegments.last?.text.contains(residualPartial) ?? false) {
+                    let ts = resolvedAudioTimestamp(wordStart: nil)
+                    currentSessionSegments.append(MeetingSegment(timestamp: ts, text: residualPartial, languageCode: activeLang))
+                }
+
+                let allSegments = archivedSegments + currentSessionSegments
+                let finalLive = allSegments
+                    .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                    .joined(separator: "\n\n")
+                resetLiveState()
+
+                if !finalLive.isEmpty {
+                    return TinyASRResult(
+                        text: finalLive,
+                        resolvedLanguage: activeLang,
+                        detectedConfidence: nil,
+                        processingSeconds: CFAbsoluteTimeGetCurrent() - started,
+                        segments: allSegments
+                    )
+                }
+            } else {
+                resetLiveState()
             }
         } else {
             resetLiveState()
         }
 
-        // Fallback for very short clips (< 1.5 s in Auto mode) or empty live tail: full-context pass.
+        // Fallback for very short clips (< 1.2 s in Auto mode) or empty live tail: full-context pass.
+        guard !allCapturedSamples.isEmpty else {
+            return TinyASRResult(
+                text: "",
+                resolvedLanguage: language == .auto ? autoFallbackCode : language.rawValue,
+                detectedConfidence: nil,
+                processingSeconds: CFAbsoluteTimeGetCurrent() - started,
+                segments: []
+            )
+        }
         return try transcribe(
             samples: allCapturedSamples,
             language: language,
@@ -637,11 +975,11 @@ actor TinyASREngine {
             lastEmittedCommittedSnapshot = sessionCommitted
         }
 
-        var fullCommittedParts = archivedSessionTranscripts
-        if !sessionCommitted.isEmpty {
-            fullCommittedParts.append(sessionCommitted)
-        }
-        let fullCommitted = fullCommittedParts.joined(separator: "\n\n")
+        let canonical = archivedSegments + currentSessionSegments
+        let fullCommitted = canonical
+            .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
 
         return LiveTranscriptUpdate(
             committedText: fullCommitted,
@@ -649,7 +987,8 @@ actor TinyASREngine {
             resolvedLanguage: lang,
             didRefineCommit: didRefineCommit,
             newCommittedDelta: newDelta,
-            didSwitchLanguage: didSwitchLanguage
+            didSwitchLanguage: didSwitchLanguage,
+            canonicalSegments: canonical
         )
     }
 
@@ -658,10 +997,141 @@ actor TinyASREngine {
         var sum: Float = 0
         for s in samples { sum += s * s }
         let rms = sqrt(sum / Float(samples.count))
-        return rms > 0.008
+        // Low pre-filter (-54 dBFS) so distant speakers still reach Silero VAD inside TinyLID.
+        return rms > 0.002
     }
 
-    // MARK: - Full-context Chunked File Transcription
+    // MARK: - Full-context Chunked File Transcription (~2-3 MiB RAM even for hour-long meetings)
+
+    func transcribeCAFSegments(
+        cafURLs: [URL],
+        language: DictationLanguage,
+        candidateCodes: [String] = ["fr", "en"],
+        autoFallbackCode: String = "fr",
+        contextText: String? = nil,
+        vocabulary: [String] = []
+    ) throws -> TinyASRResult {
+        guard !cafURLs.isEmpty else { throw TinyASRError.emptyAudio }
+        let started = CFAbsoluteTimeGetCurrent()
+
+        let resolvedCode: String
+        let confidence: Float?
+        if language == .auto {
+            // Probe first readable speech excerpt (~25 s max) for language detection.
+            let probeSamples = Self.readLeadingSamples16kMono(from: cafURLs, maxSamples: 400_000)
+            let candidatesCSV = Self.normalizeCandidates(candidateCodes, fallback: autoFallbackCode).joined(separator: ",")
+            let detected = try detectLanguage(samples: probeSamples, candidates: candidatesCSV, fallback: autoFallbackCode)
+            resolvedCode = detected.code
+            confidence = detected.confidence
+        } else {
+            resolvedCode = language.rawValue
+            confidence = nil
+        }
+
+        let packName = DictationLanguage.modelPack(forResolvedCode: resolvedCode)
+        let model = try ensurePackLoaded(packName)
+
+        var err = [CChar](repeating: 0, count: 512)
+        guard let fileDecoder = tinyasr_file_new(model, resolvedCode, fileBeam, &err, err.count) else {
+            throw TinyASRError.decodeFailed(String(cString: err))
+        }
+        defer { tinyasr_file_free(fileDecoder) }
+
+        let vocabArg = vocabulary.isEmpty ? nil : vocabulary.joined(separator: "\n")
+        let trimmedContext = contextText?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ctxArg = (trimmedContext?.isEmpty ?? true) ? nil : String(trimmedContext!.suffix(500))
+        if vocabArg != nil || ctxArg != nil {
+            tinyasr_file_set_context(fileDecoder, vocabArg, ctxArg, nil, 0)
+        }
+
+        var segments: [MeetingSegment] = []
+        var allPieces: [String] = []
+
+        func drainChunks() {
+            while let rawJSON = tinyasr_file_next(fileDecoder) {
+                let s = String(cString: rawJSON)
+                guard let data = s.data(using: .utf8),
+                      let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+                      !arr.isEmpty else {
+                    continue
+                }
+                var chunkPieces: [String] = []
+                TinyASRFormatter.appendWordObjects(arr, into: &chunkPieces)
+                TinyASRFormatter.appendWordObjects(arr, into: &allPieces)
+                let chunkText = TinyASRFormatter.format(pieces: chunkPieces, languageCode: resolvedCode)
+                if !chunkText.isEmpty {
+                    let startSec = max(0, ((arr.first?["start"] as? NSNumber)?.doubleValue ?? 0) - 0.3)
+                    segments.append(MeetingSegment(timestamp: startSec, text: chunkText, languageCode: resolvedCode))
+                }
+            }
+        }
+
+        let lead = [Float](repeating: 0, count: 4800) // 0.3 s
+        lead.withUnsafeBufferPointer { buf in
+            tinyasr_file_push(fileDecoder, buf.baseAddress, buf.count)
+        }
+
+        let chunkSize: AVAudioFrameCount = 80_000 // 5.0 s at 16 kHz -> ~320 KB buffer
+        var pushedAny = false
+        for url in cafURLs {
+            guard let reader = try? AVAudioFile(forReading: url),
+                  let buffer = AVAudioPCMBuffer(pcmFormat: reader.processingFormat, frameCapacity: chunkSize) else {
+                continue
+            }
+            while reader.framePosition < reader.length {
+                buffer.frameLength = 0
+                do {
+                    try reader.read(into: buffer, frameCount: chunkSize)
+                } catch {
+                    break // Recover readable prefix on truncated crash CAF
+                }
+                guard buffer.frameLength > 0, let ch = buffer.floatChannelData?[0] else { break }
+                pushedAny = true
+                tinyasr_file_push(fileDecoder, ch, Int(buffer.frameLength))
+                drainChunks()
+            }
+        }
+
+        guard pushedAny else { throw TinyASRError.emptyAudio }
+
+        let tail = [Float](repeating: 0, count: 9600) // 0.6 s
+        tail.withUnsafeBufferPointer { buf in
+            tinyasr_file_push(fileDecoder, buf.baseAddress, buf.count)
+        }
+        tinyasr_file_finish(fileDecoder)
+        drainChunks()
+
+        let joined = TinyASRFormatter.format(pieces: allPieces, languageCode: resolvedCode)
+        return TinyASRResult(
+            text: joined,
+            resolvedLanguage: resolvedCode,
+            detectedConfidence: confidence,
+            processingSeconds: CFAbsoluteTimeGetCurrent() - started,
+            segments: segments
+        )
+    }
+
+    private static func readLeadingSamples16kMono(from urls: [URL], maxSamples: Int) -> [Float] {
+        var collected: [Float] = []
+        collected.reserveCapacity(min(maxSamples, 160_000))
+        let blockFrames: AVAudioFrameCount = 32_000
+        for url in urls {
+            guard collected.count < maxSamples,
+                  let reader = try? AVAudioFile(forReading: url),
+                  let buffer = AVAudioPCMBuffer(pcmFormat: reader.processingFormat, frameCapacity: blockFrames) else {
+                continue
+            }
+            while reader.framePosition < reader.length && collected.count < maxSamples {
+                buffer.frameLength = 0
+                guard (try? reader.read(into: buffer, frameCount: blockFrames)) != nil,
+                      buffer.frameLength > 0,
+                      let ch = buffer.floatChannelData?[0] else { break }
+                let needed = min(Int(buffer.frameLength), maxSamples - collected.count)
+                collected.append(contentsOf: UnsafeBufferPointer(start: ch, count: needed))
+            }
+        }
+        return collected
+    }
 
     func transcribe(
         samples: [Float],
@@ -693,11 +1163,11 @@ actor TinyASREngine {
         }
         defer { tinyasr_file_free(fileDecoder) }
 
+        let vocabArg = vocabulary.isEmpty ? nil : vocabulary.joined(separator: "\n")
         let trimmedContext = contextText?.trimmingCharacters(in: .whitespacesAndNewlines)
         let ctxArg = (trimmedContext?.isEmpty ?? true) ? nil : String(trimmedContext!.suffix(500))
-        let vocabArg = vocabulary.isEmpty ? nil : vocabulary.joined(separator: "\n")
-        if ctxArg != nil || vocabArg != nil {
-            tinyasr_file_set_context(fileDecoder, nil, ctxArg, vocabArg, 0)
+        if vocabArg != nil || ctxArg != nil {
+            tinyasr_file_set_context(fileDecoder, vocabArg, ctxArg, nil, 0)
         }
 
         var pieces: [String] = []
@@ -742,7 +1212,8 @@ actor TinyASREngine {
             text: joined,
             resolvedLanguage: resolvedCode,
             detectedConfidence: confidence,
-            processingSeconds: elapsed
+            processingSeconds: elapsed,
+            segments: joined.isEmpty ? [] : [MeetingSegment(timestamp: 0, text: joined, languageCode: resolvedCode)]
         )
     }
 }

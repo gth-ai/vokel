@@ -53,7 +53,7 @@ struct RootTabView: View {
                 .tag(AppTab.settings)
         }
         .onChange(of: controller.phase) { _, newPhase in
-            if newPhase == .recording {
+            if newPhase == .starting || newPhase == .recording {
                 selectedTab = .dictate
             }
         }

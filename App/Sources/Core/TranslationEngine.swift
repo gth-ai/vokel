@@ -92,6 +92,7 @@ final class RealtimeTranslationCoordinator {
     private let translator: any TextTranslator
     private let cooldownNanoseconds: UInt64
     private var workerTask: Task<Void, Never>?
+    private var workerGeneration: UInt64 = 0
     private var latestDesired: Job?
     private var lastCompleted: Job?
     private var urgentRefinementRequested = false
@@ -107,6 +108,7 @@ final class RealtimeTranslationCoordinator {
     }
 
     func reset() {
+        workerGeneration &+= 1
         workerTask?.cancel()
         workerTask = nil
         latestDesired = nil
@@ -138,6 +140,7 @@ final class RealtimeTranslationCoordinator {
         }
 
         guard !trimmed.isEmpty, src != dst else {
+            workerGeneration &+= 1
             workerTask?.cancel()
             workerTask = nil
             latestDesired = nil
@@ -165,15 +168,19 @@ final class RealtimeTranslationCoordinator {
         // current in-flight pass completes (never cancel and starve it).
         guard workerTask == nil else { return }
 
+        workerGeneration &+= 1
+        let gen = workerGeneration
         latestBusyHandler?(true)
         workerTask = Task { [weak self, translator, cooldownNanoseconds] in
             defer {
-                self?.workerTask = nil
-                self?.latestBusyHandler?(false)
+                if let self, self.workerGeneration == gen {
+                    self.workerTask = nil
+                    self.latestBusyHandler?(false)
+                }
             }
 
             while !Task.isCancelled {
-                guard let self else { break }
+                guard let self, self.workerGeneration == gen else { break }
                 guard let nextJob = self.latestDesired, nextJob != self.lastCompleted else {
                     break
                 }
@@ -186,12 +193,20 @@ final class RealtimeTranslationCoordinator {
                         from: nextJob.sourceCode,
                         to: nextJob.targetCode
                     )
-                    guard !Task.isCancelled else { break }
+                    guard !Task.isCancelled, self.workerGeneration == gen else { break }
                     self.lastCompleted = nextJob
                     self.latestResultHandler?(output)
                 } catch {
-                    // Mark this snapshot attempted so we don't spin in a tight error loop on silence chunks.
+                    guard !Task.isCancelled, self.workerGeneration == gen else { break }
+                    // Mark this snapshot attempted so we don't spin on identical failing text,
+                    // but continue if a newer snapshot already arrived while this pass was in flight.
                     self.lastCompleted = nextJob
+                    if let pending = self.latestDesired, pending != self.lastCompleted {
+                        if cooldownNanoseconds > 0 {
+                            try? await Task.sleep(nanoseconds: cooldownNanoseconds)
+                        }
+                        continue
+                    }
                     break
                 }
 
@@ -214,6 +229,7 @@ final class RealtimeTranslationCoordinator {
         from sourceCode: String,
         to targetCode: String
     ) async throws -> String {
+        workerGeneration &+= 1
         workerTask?.cancel()
         workerTask = nil
         urgentRefinementRequested = false

@@ -8,6 +8,7 @@ enum MeetingReportError: LocalizedError, Equatable {
     case modelUnavailable(String)
     case safetyFiltered
     case contextExceeded
+    case rateLimited
 
     var errorDescription: String? {
         switch self {
@@ -19,6 +20,8 @@ enum MeetingReportError: LocalizedError, Equatable {
             return L10n.tr("error.meeting.safety_filtered")
         case .contextExceeded:
             return L10n.tr("error.meeting.safety_filtered")
+        case .rateLimited:
+            return L10n.tr("error.meeting.rate_limited")
         }
     }
 }
@@ -28,6 +31,18 @@ struct ChunkExtractionResult: Sendable, Equatable {
     let keyPoints: [String]
     let decisions: [String]
     let actions: [MeetingAction]
+}
+
+struct TimedTranscriptChunk: Sendable, Equatable {
+    let text: String
+    let startTime: Double?
+    let endTime: Double?
+    let markersContext: String
+}
+
+struct MeetingReportGenerationResult: Sendable, Equatable {
+    let report: MeetingReport
+    let coverage: MeetingReportCoverage
 }
 
 protocol MeetingSummarizerBackend: Sendable {
@@ -106,6 +121,8 @@ actor AppleFoundationMeetingBackend: MeetingSummarizerBackend {
                 return MeetingReportError.safetyFiltered
             case .contextSizeExceeded:
                 return MeetingReportError.contextExceeded
+            case .rateLimited, .timeout:
+                return MeetingReportError.rateLimited
             default:
                 return error
             }
@@ -116,6 +133,9 @@ actor AppleFoundationMeetingBackend: MeetingSummarizerBackend {
         }
         if desc.contains("context") && desc.contains("exceed") {
             return MeetingReportError.contextExceeded
+        }
+        if (desc.contains("rate") && desc.contains("limit")) || desc.contains("throttl") || desc.contains("timeout") || desc.contains("concurrent") {
+            return MeetingReportError.rateLimited
         }
         return error
     }
@@ -272,10 +292,10 @@ actor AppleFoundationMeetingBackend: MeetingSummarizerBackend {
         for item in items {
             let task = item.task.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !task.isEmpty else { continue }
-            let key = task.lowercased()
-            guard seen.insert(key).inserted else { continue }
             let owner = item.owner.trimmingCharacters(in: .whitespacesAndNewlines)
             let due = item.dueDate.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = "\(task.lowercased())|\(owner.lowercased())"
+            guard seen.insert(key).inserted else { continue }
             result.append(MeetingAction(
                 task: task,
                 owner: owner.isEmpty ? nil : owner,
@@ -286,14 +306,22 @@ actor AppleFoundationMeetingBackend: MeetingSummarizerBackend {
     }
 }
 
-/// Hierarchical chunked meeting report generator (handles short 2-minute and long 2-hour meetings cleanly).
+/// Multi-level hierarchical chunked meeting report generator.
+/// Handles short 2-minute calls and multi-hour meetings safely inside iOS 26's 4,096-token window
+/// via recursive reduction (fan-in <= 6, bounded digest budget), windowed markers, and rate-limit retries.
 final class MeetingReportGenerator: Sendable {
     private let backend: any MeetingSummarizerBackend
     private let maxChunkCharacters: Int
+    private let maxReductionFanIn: Int
+    private let maxReductionDigestCharacters: Int
+    private let retryBaseDelayMilliseconds: UInt64
 
     init(
         backend: (any MeetingSummarizerBackend)? = nil,
-        maxChunkCharacters: Int = 2800
+        maxChunkCharacters: Int = 2800,
+        maxReductionFanIn: Int = 6,
+        maxReductionDigestCharacters: Int = 3200,
+        retryBaseDelayMilliseconds: UInt64 = 800
     ) {
         if let backend {
             self.backend = backend
@@ -301,6 +329,9 @@ final class MeetingReportGenerator: Sendable {
             self.backend = AppleFoundationMeetingBackend()
         }
         self.maxChunkCharacters = max(400, maxChunkCharacters)
+        self.maxReductionFanIn = max(2, maxReductionFanIn)
+        self.maxReductionDigestCharacters = max(1200, maxReductionDigestCharacters)
+        self.retryBaseDelayMilliseconds = retryBaseDelayMilliseconds
     }
 
     func availability(for languageCode: String) -> ContextRefinerAvailability {
@@ -323,7 +354,6 @@ final class MeetingReportGenerator: Sendable {
             if para.count <= maxCharacters {
                 units.append(para)
             } else {
-                // Split overly long paragraph by sentences, then words if needed
                 var current = ""
                 let words = para.split(whereSeparator: \.isWhitespace).map(String.init)
                 for word in words {
@@ -364,6 +394,93 @@ final class MeetingReportGenerator: Sendable {
         return chunks
     }
 
+    /// Builds chunks scoped to their local time window so each extraction call only sees markers
+    /// within `[startTime - 30s, endTime + 30s]` instead of flooding every prompt with all meeting markers.
+    static func buildTimedChunks(
+        segments: [MeetingSegment]?,
+        markers: [MeetingMarker],
+        fallbackTranscript: String,
+        maxCharacters: Int = 2800
+    ) -> [TimedTranscriptChunk] {
+        let validSegments = (segments ?? [])
+            .map { seg -> MeetingSegment in
+                MeetingSegment(
+                    id: seg.id,
+                    timestamp: seg.timestamp,
+                    text: seg.text.trimmingCharacters(in: .whitespacesAndNewlines),
+                    languageCode: seg.languageCode
+                )
+            }
+            .filter { !$0.text.isEmpty }
+            .sorted { $0.timestamp < $1.timestamp }
+
+        guard !validSegments.isEmpty else {
+            let allMarkers = formatMarkers(markers)
+            return splitIntoChunks(fallbackTranscript, maxCharacters: maxCharacters).map {
+                TimedTranscriptChunk(text: $0, startTime: nil, endTime: nil, markersContext: allMarkers)
+            }
+        }
+
+        // Flatten overly long individual segments while preserving their timestamps.
+        var expanded: [(timestamp: Double, text: String)] = []
+        for seg in validSegments {
+            if seg.text.count <= maxCharacters {
+                expanded.append((seg.timestamp, seg.text))
+            } else {
+                for piece in splitIntoChunks(seg.text, maxCharacters: maxCharacters) {
+                    expanded.append((seg.timestamp, piece))
+                }
+            }
+        }
+
+        struct RawBucket {
+            var text: String
+            let startTime: Double
+            var lastSegmentTime: Double
+        }
+
+        var buckets: [RawBucket] = []
+        for item in expanded {
+            if var current = buckets.last, current.text.count + 2 + item.text.count <= maxCharacters {
+                current.text += "\n\n" + item.text
+                current.lastSegmentTime = max(current.lastSegmentTime, item.timestamp)
+                buckets[buckets.count - 1] = current
+            } else {
+                buckets.append(RawBucket(text: item.text, startTime: item.timestamp, lastSegmentTime: item.timestamp))
+            }
+        }
+
+        return buckets.enumerated().map { idx, bucket in
+            let nextStart = (idx + 1 < buckets.count) ? buckets[idx + 1].startTime : (bucket.lastSegmentTime + 60.0)
+            let endTime = max(bucket.lastSegmentTime, nextStart)
+            let lowerBound = bucket.startTime - 30.0
+            let upperBound = endTime + 30.0
+            let scoped = markers.filter { $0.timestamp >= lowerBound && $0.timestamp <= upperBound }
+            return TimedTranscriptChunk(
+                text: bucket.text,
+                startTime: bucket.startTime,
+                endTime: endTime,
+                markersContext: formatMarkers(scoped)
+            )
+        }
+    }
+
+    private static func formatMarkers(_ markers: [MeetingMarker], maxCharacters: Int = 600) -> String {
+        guard !markers.isEmpty else { return "" }
+        var out = ""
+        for marker in markers.sorted(by: { $0.timestamp < $1.timestamp }) {
+            let line = "\(DurationFormatter.clock(marker.timestamp)) : \(marker.label)"
+            if out.isEmpty {
+                out = line
+            } else if out.count + 1 + line.count <= maxCharacters {
+                out += "\n" + line
+            } else {
+                break
+            }
+        }
+        return out
+    }
+
     func generate(
         title: String?,
         transcript: String,
@@ -371,53 +488,244 @@ final class MeetingReportGenerator: Sendable {
         languageCode: String,
         onProgress: @escaping @Sendable (Int, Int) async -> Void
     ) async throws -> MeetingReport {
-        let chunks = Self.splitIntoChunks(transcript, maxCharacters: maxChunkCharacters)
-        guard !chunks.isEmpty else {
+        let result = try await generateWithCoverage(
+            title: title,
+            transcript: transcript,
+            segments: nil,
+            markers: markers,
+            languageCode: languageCode,
+            onProgress: onProgress
+        )
+        return result.report
+    }
+
+    func generateWithCoverage(
+        title: String?,
+        transcript: String,
+        segments: [MeetingSegment]? = nil,
+        markers: [MeetingMarker],
+        languageCode: String,
+        onProgress: @escaping @Sendable (Int, Int) async -> Void
+    ) async throws -> MeetingReportGenerationResult {
+        let timedChunks = Self.buildTimedChunks(
+            segments: segments,
+            markers: markers,
+            fallbackTranscript: transcript,
+            maxCharacters: maxChunkCharacters
+        )
+        guard !timedChunks.isEmpty else {
             throw MeetingReportError.emptyTranscript
         }
         if case .unavailable(let reason) = backend.availability(for: languageCode) {
             throw MeetingReportError.modelUnavailable(reason)
         }
 
-        let markersSummary = markers
-            .map { "\(DurationFormatter.clock($0.timestamp)) : \($0.label)" }
-            .joined(separator: "\n")
+        let compactMarkersSummary = Self.formatMarkers(markers, maxCharacters: 450)
+        let extraReductionSteps = Self.estimatedReductionSteps(
+            chunkCount: timedChunks.count,
+            fanIn: maxReductionFanIn
+        )
+        let totalSteps = timedChunks.count > 1 ? timedChunks.count + extraReductionSteps + 1 : 1
+        var currentStep = 0
 
-        let totalSteps = chunks.count > 1 ? chunks.count + 1 : 1
         var extractions: [ChunkExtractionResult] = []
         var sawSafetyFilter = false
+        var leafProcessed = 0
+        var leafSkipped = 0
 
-        for (idx, chunk) in chunks.enumerated() {
+        for chunk in timedChunks {
             try Task.checkCancellation()
-            await onProgress(idx + 1, totalSteps)
-            let recovered = try await extractChunkResilient(
-                text: chunk,
-                markersContext: markersSummary,
+            currentStep += 1
+            await onProgress(min(currentStep, totalSteps), totalSteps)
+            let outcome = try await extractChunkResilient(
+                text: chunk.text,
+                markersContext: chunk.markersContext,
                 languageCode: languageCode,
                 depth: 0,
                 sawSafetyFilter: &sawSafetyFilter
             )
-            extractions.append(contentsOf: recovered)
+            extractions.append(contentsOf: outcome.results)
+            leafProcessed += outcome.processedCount
+            leafSkipped += outcome.skippedCount
         }
 
         guard !extractions.isEmpty else {
             throw sawSafetyFilter ? MeetingReportError.safetyFiltered : MeetingReportError.emptyTranscript
         }
 
+        let coverage = MeetingReportCoverage(
+            processedBlocks: leafProcessed,
+            totalBlocks: max(1, leafProcessed + leafSkipped),
+            skippedBlocks: leafSkipped
+        )
+
         try Task.checkCancellation()
-        if chunks.count > 1 {
+
+        // Multi-level recursive reduction when extracted blocks exceed fan-in or token/char budget.
+        let reduced = try await reduceChunkResultsHierarchically(
+            title: title,
+            chunkResults: extractions,
+            languageCode: languageCode,
+            currentStep: &currentStep,
+            totalSteps: totalSteps,
+            onProgress: onProgress
+        )
+
+        if timedChunks.count > 1 {
             await onProgress(totalSteps, totalSteps)
         }
+
+        let finalReport: MeetingReport
         do {
-            return try await backend.synthesizeFinal(
-                title: title,
-                chunkResults: extractions,
-                markersContext: markersSummary,
-                languageCode: languageCode
-            )
+            finalReport = try await withRateLimitRetry {
+                try await self.backend.synthesizeFinal(
+                    title: title,
+                    chunkResults: reduced,
+                    markersContext: compactMarkersSummary,
+                    languageCode: languageCode
+                )
+            }
         } catch MeetingReportError.safetyFiltered, MeetingReportError.contextExceeded {
-            // Deterministic fallback merge if final synthesis pass itself hits a guardrail/context limit.
-            return Self.mergeDeterministically(extractions)
+            finalReport = Self.mergeDeterministically(reduced)
+        }
+
+        return MeetingReportGenerationResult(report: finalReport, coverage: coverage)
+    }
+
+    private func reduceChunkResultsHierarchically(
+        title: String?,
+        chunkResults: [ChunkExtractionResult],
+        languageCode: String,
+        currentStep: inout Int,
+        totalSteps: Int,
+        onProgress: @escaping @Sendable (Int, Int) async -> Void
+    ) async throws -> [ChunkExtractionResult] {
+        var current = chunkResults
+        var round = 0
+
+        while (current.count > maxReductionFanIn || Self.estimatedDigestCharacters(for: current) > maxReductionDigestCharacters)
+            && current.count > 1
+            && round < 6 {
+            round += 1
+            let batches = Self.partitionForReduction(
+                current,
+                maxFanIn: maxReductionFanIn,
+                maxDigestChars: maxReductionDigestCharacters
+            )
+            // Guard against non-shrinking single-item batches
+            guard batches.count < current.count else { break }
+
+            var nextLevel: [ChunkExtractionResult] = []
+            for batch in batches {
+                try Task.checkCancellation()
+                currentStep = min(currentStep + 1, max(1, totalSteps - 1))
+                await onProgress(currentStep, totalSteps)
+
+                if batch.count == 1, let only = batch.first {
+                    nextLevel.append(only)
+                    continue
+                }
+                let batchReport: MeetingReport
+                do {
+                    batchReport = try await withRateLimitRetry {
+                        try await self.backend.synthesizeFinal(
+                            title: title,
+                            chunkResults: batch,
+                            markersContext: "",
+                            languageCode: languageCode
+                        )
+                    }
+                } catch MeetingReportError.safetyFiltered, MeetingReportError.contextExceeded {
+                    batchReport = Self.mergeDeterministically(batch)
+                }
+                nextLevel.append(ChunkExtractionResult(
+                    summary: batchReport.executiveSummary,
+                    keyPoints: Array(batchReport.keyPoints.prefix(6)),
+                    decisions: batchReport.decisions,
+                    actions: batchReport.actions
+                ))
+            }
+            current = nextLevel
+        }
+
+        return current
+    }
+
+    static func partitionForReduction(
+        _ items: [ChunkExtractionResult],
+        maxFanIn: Int,
+        maxDigestChars: Int
+    ) -> [[ChunkExtractionResult]] {
+        var batches: [[ChunkExtractionResult]] = []
+        var currentBatch: [ChunkExtractionResult] = []
+        var currentChars = 0
+
+        for item in items {
+            let itemChars = estimatedDigestCharacters(for: item)
+            let wouldExceedCount = currentBatch.count >= maxFanIn
+            let wouldExceedChars = !currentBatch.isEmpty && (currentChars + itemChars > maxDigestChars)
+            if wouldExceedCount || (wouldExceedChars && currentBatch.count >= 2) {
+                batches.append(currentBatch)
+                currentBatch = [item]
+                currentChars = itemChars
+            } else {
+                currentBatch.append(item)
+                currentChars += itemChars
+            }
+        }
+        if !currentBatch.isEmpty {
+            batches.append(currentBatch)
+        }
+        return batches
+    }
+
+    static func estimatedDigestCharacters(for chunk: ChunkExtractionResult) -> Int {
+        var count = 48 + chunk.summary.count
+        for p in chunk.keyPoints { count += p.count + 3 }
+        for d in chunk.decisions { count += d.count + 3 }
+        for a in chunk.actions {
+            count += a.task.count + (a.owner?.count ?? 0) + (a.dueDate?.count ?? 0) + 10
+        }
+        return count
+    }
+
+    static func estimatedDigestCharacters(for chunks: [ChunkExtractionResult]) -> Int {
+        chunks.reduce(0) { $0 + estimatedDigestCharacters(for: $1) }
+    }
+
+    private static func estimatedReductionSteps(chunkCount: Int, fanIn: Int) -> Int {
+        guard chunkCount > fanIn else { return 0 }
+        var steps = 0
+        var remaining = chunkCount
+        var guardRounds = 0
+        while remaining > fanIn && guardRounds < 6 {
+            let groups = Int(ceil(Double(remaining) / Double(fanIn)))
+            steps += groups
+            remaining = groups
+            guardRounds += 1
+        }
+        return steps
+    }
+
+    private func withRateLimitRetry<T: Sendable>(
+        maxRetries: Int = 2,
+        _ operation: () async throws -> T
+    ) async throws -> T {
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            do {
+                return try await operation()
+            } catch MeetingReportError.rateLimited {
+                guard attempt < maxRetries else {
+                    throw MeetingReportError.rateLimited
+                }
+                let delayMs = retryBaseDelayMilliseconds * UInt64(1 << attempt)
+                attempt += 1
+                if delayMs > 0 {
+                    try await Task.sleep(for: .milliseconds(delayMs))
+                }
+            }
         }
     }
 
@@ -427,50 +735,59 @@ final class MeetingReportGenerator: Sendable {
         languageCode: String,
         depth: Int,
         sawSafetyFilter: inout Bool
-    ) async throws -> [ChunkExtractionResult] {
+    ) async throws -> (results: [ChunkExtractionResult], processedCount: Int, skippedCount: Int) {
         do {
-            let extracted = try await backend.extractChunk(
-                text: text,
-                markersContext: markersContext,
-                languageCode: languageCode
-            )
-            return [extracted]
+            let extracted = try await withRateLimitRetry {
+                try await self.backend.extractChunk(
+                    text: text,
+                    markersContext: markersContext,
+                    languageCode: languageCode
+                )
+            }
+            return ([extracted], 1, 0)
         } catch MeetingReportError.contextExceeded {
-            guard depth < 2, text.count >= 600 else { return [] }
+            guard depth < 2, text.count >= 600 else { return ([], 0, 1) }
             let subChunks = Self.splitIntoChunks(text, maxCharacters: max(400, text.count / 2))
-            guard subChunks.count > 1 else { return [] }
+            guard subChunks.count > 1 else { return ([], 0, 1) }
             var results: [ChunkExtractionResult] = []
+            var processed = 0
+            var skipped = 0
             for sub in subChunks {
                 try Task.checkCancellation()
-                let subResults = try await extractChunkResilient(
+                let subOut = try await extractChunkResilient(
                     text: sub,
                     markersContext: markersContext,
                     languageCode: languageCode,
                     depth: depth + 1,
                     sawSafetyFilter: &sawSafetyFilter
                 )
-                results.append(contentsOf: subResults)
+                results.append(contentsOf: subOut.results)
+                processed += subOut.processedCount
+                skipped += subOut.skippedCount
             }
-            return results
+            return (results, processed, skipped)
         } catch MeetingReportError.safetyFiltered {
             sawSafetyFilter = true
-            // Subdivide large chunk once so a single flagged sentence does not drop an entire block.
-            guard depth < 1, text.count >= 900 else { return [] }
+            guard depth < 1, text.count >= 900 else { return ([], 0, 1) }
             let subChunks = Self.splitIntoChunks(text, maxCharacters: max(450, text.count / 2))
-            guard subChunks.count > 1 else { return [] }
+            guard subChunks.count > 1 else { return ([], 0, 1) }
             var results: [ChunkExtractionResult] = []
+            var processed = 0
+            var skipped = 0
             for sub in subChunks {
                 try Task.checkCancellation()
-                let subResults = try await extractChunkResilient(
+                let subOut = try await extractChunkResilient(
                     text: sub,
                     markersContext: markersContext,
                     languageCode: languageCode,
                     depth: depth + 1,
                     sawSafetyFilter: &sawSafetyFilter
                 )
-                results.append(contentsOf: subResults)
+                results.append(contentsOf: subOut.results)
+                processed += subOut.processedCount
+                skipped += subOut.skippedCount
             }
-            return results
+            return (results, processed, skipped)
         }
     }
 
@@ -489,13 +806,30 @@ final class MeetingReportGenerator: Sendable {
             for d in chunk.decisions where seenDecisions.insert(d.lowercased()).inserted {
                 decisions.append(d)
             }
-            for a in chunk.actions where seenActions.insert(a.task.lowercased()).inserted {
-                actions.append(a)
+            for a in chunk.actions {
+                let key = "\(a.task.lowercased())|\((a.owner ?? "").lowercased())"
+                if seenActions.insert(key).inserted {
+                    actions.append(a)
+                }
             }
         }
-        let summary = chunks.map(\.summary).filter { !$0.isEmpty }.prefix(3).joined(separator: " ")
+
+        let nonEmptySummaries = chunks.map(\.summary).filter { !$0.isEmpty }
+        let selectedSummaries: [String]
+        if nonEmptySummaries.count <= 3 {
+            selectedSummaries = nonEmptySummaries
+        } else {
+            // Preserve beginning, middle, and closing conclusions instead of truncating to the opening.
+            let midIndex = nonEmptySummaries.count / 2
+            selectedSummaries = [
+                nonEmptySummaries[0],
+                nonEmptySummaries[midIndex],
+                nonEmptySummaries[nonEmptySummaries.count - 1]
+            ]
+        }
+
         return MeetingReport(
-            executiveSummary: summary,
+            executiveSummary: selectedSummaries.joined(separator: " "),
             keyPoints: Array(points.prefix(8)),
             decisions: decisions,
             actions: actions

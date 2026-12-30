@@ -460,6 +460,8 @@ private struct HistoryRecordRow: View {
         if record.kind == .meeting {
             if isGeneratingReport || record.reportStatus == .generating {
                 parts.append(L10n.tr("history.meta.report_generating"))
+            } else if record.reportStatus == .partial || record.reportCoverage?.isPartial == true {
+                parts.append(L10n.tr("history.meta.report_partial"))
             } else if record.meetingReport != nil {
                 parts.append(L10n.tr("history.meta.report_ready"))
             }

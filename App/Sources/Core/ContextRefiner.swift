@@ -96,15 +96,30 @@ enum ContextRefinementGuard {
     }
 
     private static let protectedSet: Set<String> = [
-        // French negations & core numbers
-        "ne", "n", "pas", "non", "jamais", "aucun", "aucune", "rien", "sans", "plus", "moins",
+        // French negations, polar antonyms, numbers & high-risk minimal pairs
+        "ne", "n", "pas", "non", "oui", "jamais", "toujours", "aucun", "aucune", "rien", "sans",
+        "plus", "moins", "tout", "tous", "toute", "toutes",
+        "dessus", "dessous", "avant", "apres", "dedans", "dehors", "haut", "bas", "gauche", "droite",
+        "vrai", "faux", "poison", "poisson",
         "zero", "un", "une", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf",
-        "dix", "onze", "douze", "vingt", "trente", "quarante", "cinquante", "soixante", "cent", "mille",
-        // English negations & core numbers
-        "no", "not", "never", "none", "nothing", "without", "cannot", "cant", "dont", "doesnt",
-        "didnt", "wont", "wouldnt", "shouldnt", "couldnt", "isnt", "arent", "wasnt", "werent",
+        "dix", "onze", "douze", "treize", "quatorze", "quinze", "seize",
+        "vingt", "trente", "quarante", "cinquante", "soixante", "cent", "mille", "million", "milliard",
+        // English negations, modals, contractions & numbers
+        "no", "not", "yes", "never", "always", "none", "nothing", "without", "with",
+        "can", "cannot", "cant", "could", "couldnt", "should", "shouldnt", "would", "wouldnt",
+        "will", "wont", "shall", "shant", "must", "mustnt",
+        "do", "does", "did", "dont", "doesnt", "didnt",
+        "is", "are", "was", "were", "isnt", "arent", "wasnt", "werent",
+        "have", "has", "had", "havent", "hasnt", "hadnt",
         "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
-        "hundred", "thousand", "million", "billion"
+        "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
+        "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+        "hundred", "thousand", "million", "billion",
+        // Spanish / German / Italian / Portuguese core negations
+        "nunca", "nada", "ningun", "ninguno", "ninguna", "sin",
+        "nein", "nicht", "kein", "keine", "nichts", "ohne",
+        "mai", "niente", "nessuno", "senza",
+        "nao", "nenhum", "nenhuma", "sem"
     ]
 
     /// Compares `original` and LLM `candidate`, and returns a surgically patched text containing ONLY
@@ -198,7 +213,7 @@ enum ContextRefinementGuard {
                     let origText = origTokens[oldStart..<i].map(\.core).joined(separator: " ")
                     let candText = candTokens[newStart..<j].map(\.core).joined(separator: " ")
                     if !containsProtected(origText) && !containsProtected(candText)
-                        && arePhoneticallyClose(origJoined, candJoined, languageCode: languageCode) {
+                        && arePhoneticallyClose(origJoined, candJoined, languageCode: languageCode, allowMultiWordMerge: true) {
                         let firstOrig = origTokens[oldStart]
                         let lastOrig = origTokens[i - 1]
                         let cased = preserveLeadingCaseIfAppropriate(original: origText, replacement: candText)
@@ -252,13 +267,25 @@ enum ContextRefinementGuard {
         return arePhoneticallyClose(original, replacement, languageCode: languageCode)
     }
 
-    static func arePhoneticallyClose(_ a: String, _ b: String, languageCode: String) -> Bool {
+    static func arePhoneticallyClose(
+        _ a: String,
+        _ b: String,
+        languageCode: String,
+        allowMultiWordMerge: Bool = false
+    ) -> Bool {
         let na = normalizeCore(a)
         let nb = normalizeCore(b)
         guard !na.isEmpty, !nb.isEmpty else { return false }
         if na == nb { return true } // pure diacritic/apostrophe/case difference
 
         let lang = String(languageCode.prefix(2)).lowercased()
+        // Protect French future vs conditional tense contrast (-rai vs -rais, e.g. viendrai <-> viendrais)
+        if lang == "fr" {
+            if (na.hasSuffix("rai") && nb == na + "s") || (nb.hasSuffix("rai") && na == nb + "s") {
+                return false
+            }
+        }
+
         let pa = phoneticSkeleton(na, language: lang)
         let pb = phoneticSkeleton(nb, language: lang)
 
@@ -268,19 +295,13 @@ enum ContextRefinementGuard {
             return true
         }
 
-        // Near-identical phonetic skeleton (distance 1 on words >= 3 chars with same initial sound,
-        // or distance <= 2 on longer words >= 4 chars sharing the same opening syllable, e.g. "mon temps" -> "Moncton")
+        // Near-identical phonetic skeleton ONLY on longer words sharing the same opening syllable.
         let pDist = editDistance(Array(pa), Array(pb))
-        if pDist == 1 && min(pa.count, pb.count) >= 3 && pa.first == pb.first {
+        if pDist == 1 && min(pa.count, pb.count) >= 5 && pa.prefix(2) == pb.prefix(2) {
             return true
         }
-        if pDist <= 2 && min(pa.count, pb.count) >= 4 && pa.prefix(2) == pb.prefix(2) {
-            return true
-        }
-
-        // Direct orthographic slip (1-char edit on words >= 4 chars with same initial letter, e.g. subtle inflection/ASR slip)
-        let oDist = editDistance(Array(na), Array(nb))
-        if oDist == 1 && min(na.count, nb.count) >= 4 && na.first == nb.first {
+        // Multi-word ASR splits of proper nouns (e.g. "mon temps" -> "Moncton") allow 2 phonetic edits on >= 7-char cores.
+        if allowMultiWordMerge && pDist <= 2 && min(pa.count, pb.count) >= 4 && min(na.count, nb.count) >= 7 && pa.prefix(2) == pb.prefix(2) {
             return true
         }
 
@@ -293,6 +314,8 @@ enum ContextRefinementGuard {
         guard !s.isEmpty else { return "" }
 
         if language == "fr" {
+            // Distinguish French voiceless /s/ ("ss") from voiced intervocalic /z/ (single "s", e.g. poisson vs poison)
+            s = markFrenchIntervocalicS(s)
             // Common French silent-letter and multi-grapheme equivalences (order matters: mpt before om/on)
             let frRules: [(String, String)] = [
                 ("mpt", "nt"),
@@ -369,6 +392,25 @@ enum ContextRefinementGuard {
         return collapseDuplicates(s)
     }
 
+    private static func markFrenchIntervocalicS(_ s: String) -> String {
+        let chars = Array(s)
+        guard chars.count >= 3 else { return s }
+        let vowels: Set<Character> = ["a", "e", "i", "o", "u", "y"]
+        var out = ""
+        for idx in chars.indices {
+            let c = chars[idx]
+            if c == "s",
+               idx > 0, idx + 1 < chars.count,
+               vowels.contains(chars[idx - 1]),
+               vowels.contains(chars[idx + 1]) {
+                out.append("z")
+            } else {
+                out.append(c)
+            }
+        }
+        return out
+    }
+
     private static func collapseDuplicates(_ s: String) -> String {
         var out = ""
         var prev: Character?
@@ -389,6 +431,12 @@ enum ContextRefinementGuard {
     private static func containsProtected(_ text: String) -> Bool {
         let folded = normalizeCore(text)
         if folded.contains(where: \.isNumber) { return true }
+        // Check apostrophe-joined contractions first (e.g. "can't" -> "cant", "shouldn't" -> "shouldnt")
+        let contractionJoined = folded.replacingOccurrences(of: "'", with: "")
+        let joinedPieces = contractionJoined.split { !$0.isLetter }.map(String.init)
+        if joinedPieces.contains(where: { protectedSet.contains($0) }) {
+            return true
+        }
         let pieces = folded.split { !$0.isLetter }.map(String.init)
         return pieces.contains { protectedSet.contains($0) }
     }
@@ -403,7 +451,7 @@ enum ContextRefinementGuard {
 
     private static func stripAccidentalQuotes(_ s: String) -> String {
         var out = s
-        if (out.hasPrefix("\"") && out.hasSuffix("\"")) || (out.hasPrefix("«") && out.hasSuffix("»")) {
+        if out.count >= 2 && ((out.hasPrefix("\"") && out.hasSuffix("\"")) || (out.hasPrefix("«") && out.hasSuffix("»"))) {
             out.removeFirst()
             out.removeLast()
         }
@@ -483,26 +531,61 @@ final class ContextualRefiner {
         vocabulary: [String]
     ) async -> ContextualRefinementOutcome {
         let wordCount = text.split(whereSeparator: \.isWhitespace).count
-        // Need at least a few words for meaningful context; cap very huge texts to last ~1200 chars safely
-        guard wordCount >= 4, text.count <= 2000 else {
+        guard wordCount >= 4 else {
             return ContextualRefinementOutcome(text: text, changes: [])
         }
         guard proposer.availability(for: languageCode).isAvailable else {
             return ContextualRefinementOutcome(text: text, changes: [])
         }
+
+        // For long dictations (> 1800 chars), refine only the trailing window (~1200 chars on a sentence/newline boundary)
+        // so refinement continues working reliably on long continuations without hitting model context limits.
+        let prefix: String
+        let window: String
+        if text.count > 1800 {
+            let splitIndex = Self.trailingWindowStartIndex(in: text, targetLength: 1200)
+            prefix = String(text[..<splitIndex])
+            window = String(text[splitIndex...])
+        } else {
+            prefix = ""
+            window = text
+        }
+
+        guard window.split(whereSeparator: \.isWhitespace).count >= 4 else {
+            return ContextualRefinementOutcome(text: text, changes: [])
+        }
+
         do {
             let candidate = try await proposer.proposeCorrection(
-                for: text,
+                for: window,
                 languageCode: languageCode,
                 vocabulary: vocabulary
             )
-            return ContextRefinementGuard.verifyAndApply(
-                original: text,
+            let outcome = ContextRefinementGuard.verifyAndApply(
+                original: window,
                 candidate: candidate,
                 languageCode: languageCode
             )
+            if !outcome.didChange {
+                return ContextualRefinementOutcome(text: text, changes: [])
+            }
+            return ContextualRefinementOutcome(text: prefix + outcome.text, changes: outcome.changes)
         } catch {
             return ContextualRefinementOutcome(text: text, changes: [])
         }
+    }
+
+    private static func trailingWindowStartIndex(in text: String, targetLength: Int) -> String.Index {
+        guard text.count > targetLength else { return text.startIndex }
+        let rawStart = text.index(text.endIndex, offsetBy: -targetLength)
+        // Advance to the next newline or whitespace boundary after rawStart to avoid splitting a word.
+        var cursor = rawStart
+        while cursor < text.endIndex && !text[cursor].isWhitespace {
+            cursor = text.index(after: cursor)
+        }
+        while cursor < text.endIndex && text[cursor].isWhitespace {
+            cursor = text.index(after: cursor)
+        }
+        return cursor < text.endIndex ? cursor : rawStart
     }
 }

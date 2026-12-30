@@ -19,7 +19,7 @@ struct WaveformView: View {
                 switch phase {
                 case .recording:
                     recordingBars
-                case .transcribing, .loadingModel:
+                case .starting, .stopping, .transcribing, .loadingModel:
                     processingBars
                 case .idle, .error:
                     idleBars

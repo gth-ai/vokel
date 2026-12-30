@@ -24,6 +24,10 @@ struct MeetingRecordingView: View {
                         interruptedBanner(since: date)
                     }
 
+                    if let warning = meetingController.captureWarningMessage {
+                        captureWarningBanner(warning)
+                    }
+
                     liveTranscriptArea
                         .layoutPriority(1)
 
@@ -56,7 +60,7 @@ struct MeetingRecordingView: View {
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
-                    .disabled(meetingController.phase == .finalizing)
+                    .disabled(meetingController.phase == .finalizing || meetingController.phase == .starting)
                     .accessibilityLabel(L10n.tr("meeting.active.a11y.options"))
                 }
             }
@@ -105,7 +109,7 @@ struct MeetingRecordingView: View {
                 .accessibilityLabel(L10n.tr("meeting.active.a11y.duration"))
 
             WaveformView(
-                phase: meetingController.phase == .recording ? .recording : (meetingController.phase == .finalizing ? .transcribing : .idle),
+                phase: waveformPhase,
                 levels: meetingController.audioLevels,
                 elapsed: meetingController.elapsedSeconds,
                 showsElapsedLabel: false
@@ -135,6 +139,27 @@ struct MeetingRecordingView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, DesignTokens.Spacing.sm)
+    }
+
+    private func captureWarningBanner(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: DesignTokens.Spacing.sm) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(DesignTokens.Colors.warning)
+            Text(message)
+                .font(.footnote)
+                .foregroundStyle(DesignTokens.Colors.inkPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(DesignTokens.Spacing.md)
+        .background(
+            DesignTokens.Colors.warning.opacity(DesignTokens.Opacity.subtleFill),
+            in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+                .stroke(DesignTokens.Colors.warning.opacity(DesignTokens.Opacity.borderAccent), lineWidth: 1)
+        )
     }
 
     private func interruptedBanner(since date: Date) -> some View {
@@ -262,7 +287,7 @@ struct MeetingRecordingView: View {
                         .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.touch)
                 }
                 .buttonStyle(.bordered)
-                .disabled(meetingController.phase == .finalizing)
+                .disabled(meetingController.phase == .finalizing || meetingController.phase == .starting)
 
                 Button {
                     Task {
@@ -281,7 +306,7 @@ struct MeetingRecordingView: View {
                     .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.touch)
                 }
                 .buttonStyle(.bordered)
-                .disabled(meetingController.phase == .finalizing)
+                .disabled(meetingController.phase == .finalizing || meetingController.phase == .starting)
             }
 
             Button {
@@ -292,6 +317,10 @@ struct MeetingRecordingView: View {
                         ProgressView()
                             .tint(DesignTokens.Colors.recordingOnSolid)
                         Text(L10n.tr("meeting.active.saving"))
+                    } else if meetingController.phase == .starting {
+                        ProgressView()
+                            .tint(DesignTokens.Colors.recordingOnSolid)
+                        Text(L10n.tr("meeting.phase.starting"))
                     } else {
                         Image(systemName: "stop.fill")
                         Text(L10n.tr("meeting.active.finish_button"))
@@ -303,12 +332,22 @@ struct MeetingRecordingView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(DesignTokens.Colors.recording)
-            .disabled(meetingController.phase == .finalizing)
+            .disabled(meetingController.phase == .finalizing || meetingController.phase == .starting)
+        }
+    }
+
+    private var waveformPhase: DictationPhase {
+        switch meetingController.phase {
+        case .starting: return .starting
+        case .recording: return .recording
+        case .finalizing: return .transcribing
+        case .paused, .interrupted, .idle: return .idle
         }
     }
 
     private var meetingPhaseIcon: String {
         switch meetingController.phase {
+        case .starting: return "arrow.trianglehead.2.clockwise"
         case .recording: return "record.circle.fill"
         case .paused: return "pause.circle.fill"
         case .interrupted: return "exclamationmark.triangle.fill"
@@ -319,6 +358,7 @@ struct MeetingRecordingView: View {
 
     private var meetingPhaseLabel: String {
         switch meetingController.phase {
+        case .starting: return L10n.tr("meeting.phase.starting")
         case .recording: return L10n.tr("meeting.phase.recording")
         case .paused: return L10n.tr("meeting.phase.paused")
         case .interrupted: return L10n.tr("meeting.phase.interrupted")
@@ -329,6 +369,7 @@ struct MeetingRecordingView: View {
 
     private var meetingPhaseColor: Color {
         switch meetingController.phase {
+        case .starting: return DesignTokens.Colors.accentTeal
         case .recording: return DesignTokens.Colors.recordingText
         case .paused: return DesignTokens.Colors.accent
         case .interrupted: return DesignTokens.Colors.recordingText

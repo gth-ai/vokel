@@ -5,14 +5,16 @@ import UIKit
 
 enum DictationPhase: Equatable {
     case idle
+    case starting
     case loadingModel(String)
     case recording
+    case stopping
     case transcribing
     case error(String)
 
     var isBusy: Bool {
         switch self {
-        case .loadingModel, .transcribing: return true
+        case .starting, .loadingModel, .stopping, .transcribing: return true
         default: return false
         }
     }
@@ -23,8 +25,8 @@ enum DictationPhase: Equatable {
 final class DictationController {
     static let shared = DictationController()
 
-    // Core dependencies
-    let engine = TinyASREngine()
+    // Core dependencies (shared TinyASREngine avoids duplicating ~70 MB model packs across Dictate & Meeting)
+    let engine = TinyASREngine.shared
     let vocabulary = VocabularyStore()
     let history = HistoryStore()
     let translator = AppleOnDeviceTranslator()
@@ -105,9 +107,6 @@ final class DictationController {
     private(set) var isRefiningContext = false
     private(set) var lastContextualChanges: [ContextualChange] = []
     private var preRefinementTranscript: String?
-    private var liveContextRefinementTask: Task<Void, Never>?
-    private var lastLiveRefinedCommittedSource = ""
-    private var liveRefinedCommittedText: String?
 
     private(set) var activeRecordID: UUID?
     private(set) var activeAudioFilename: String?
@@ -135,7 +134,9 @@ final class DictationController {
     private var elapsedTimer: Timer?
     private var bannerTask: Task<Void, Never>?
     private var editDebounceTask: Task<Void, Never>?
+    private var editPersistTask: Task<Void, Never>?
     private var retranslateTask: Task<Void, Never>?
+    private var sessionGeneration: UInt64 = 0
     private var isProgrammaticEdit = false
     private(set) var pendingClipboardText: String?
     private var transcriptionBackgroundTask: UIBackgroundTaskIdentifier = .invalid
@@ -169,6 +170,8 @@ final class DictationController {
         self.hapticsEnabled = defaults.object(forKey: "td.haptics") as? Bool ?? true
         self.preferBuiltInMic = defaults.object(forKey: "td.preferBuiltInMic") as? Bool ?? true
         self.themeMode = defaults.string(forKey: "td.themeMode").flatMap(AppThemeMode.init(rawValue:)) ?? .dark
+
+        history.reconcileOrphanedGeneratingReports()
 
         if let latest = history.records.first(where: { $0.kind == .dictation }) {
             self.transcript = latest.text
@@ -225,8 +228,7 @@ final class DictationController {
     }
 
     var liveCombinedCurrentUtterance: String {
-        let rawCommitted = liveCommittedText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let c = (liveRefinedCommittedText ?? rawCommitted).trimmingCharacters(in: .whitespacesAndNewlines)
+        let c = liveCommittedText.trimmingCharacters(in: .whitespacesAndNewlines)
         let p = livePartialText.trimmingCharacters(in: .whitespacesAndNewlines)
         if c.isEmpty { return p }
         if p.isEmpty { return c }
@@ -236,8 +238,7 @@ final class DictationController {
     }
 
     var effectiveLiveCommittedDisplay: String {
-        let rawCommitted = liveCommittedText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (liveRefinedCommittedText ?? rawCommitted).trimmingCharacters(in: .whitespacesAndNewlines)
+        liveCommittedText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     var livePreviewFullTranscript: String {
@@ -333,7 +334,10 @@ final class DictationController {
         translationPackStatus = .checking
         Task {
             let status = await translationCoordinator.checkAvailability(from: sourceCode, to: targetCode)
-            guard self.translationTarget.languageCode == targetCode else { return }
+            guard self.translationTarget.languageCode == targetCode,
+                  (self.activeSourceCodeForTranslation ?? self.effectiveFallbackLanguageCode()).lowercased() == sourceCode.lowercased() else {
+                return
+            }
             self.translationPackStatus = status
             if status == .installed {
                 if self.phase == .recording {
@@ -386,16 +390,27 @@ final class DictationController {
             return
         }
 
+        // Capture document identity & revision BEFORE awaiting so an in-flight translation
+        // can never overwrite a different history record if the user switched documents.
+        let capturedRecordID = activeRecordID
+        let capturedRevision = editRevision
+
         let status = await translationCoordinator.checkAvailability(from: sourceCode, to: targetCode)
+        guard activeRecordID == capturedRecordID,
+              editRevision == capturedRevision,
+              translationTarget.languageCode == targetCode else { return }
         translationPackStatus = status
         guard status == .installed else { return }
 
         isTranslating = true
         defer { isTranslating = false }
         if let result = try? await translationCoordinator.translateFinal(text: trimmed, from: sourceCode, to: targetCode) {
+            guard activeRecordID == capturedRecordID,
+                  editRevision == capturedRevision,
+                  translationTarget.languageCode == targetCode else { return }
             translatedTranscript = result
-            if let activeID = activeRecordID {
-                history.update(id: activeID, text: transcript, translatedText: result, targetLanguageCode: targetCode)
+            if let capturedRecordID {
+                history.update(id: capturedRecordID, text: trimmed, translatedText: result, targetLanguageCode: targetCode)
             }
         }
     }
@@ -469,7 +484,7 @@ final class DictationController {
             await stopAndTranscribe()
         case .idle, .error:
             await startRecording()
-        case .loadingModel, .transcribing:
+        case .starting, .stopping, .loadingModel, .transcribing:
             break
         }
     }
@@ -491,19 +506,22 @@ final class DictationController {
     func startRecording() async {
         guard !MeetingController.shared.isActive else { return }
         guard phase == .idle || { if case .error = phase { return true } else { return false } }() else { return }
+
+        // Transition immediately to `.starting` BEFORE any await to block concurrent starts/Action Button double-taps.
+        sessionGeneration &+= 1
+        let gen = sessionGeneration
+        phase = .starting
+
         playback.stop()
         feedbackMessage = nil
         suggestedTerms = []
         lastContextualChanges = []
         preRefinementTranscript = nil
-        liveContextRefinementTask?.cancel()
-        liveContextRefinementTask = nil
-        lastLiveRefinedCommittedSource = ""
-        liveRefinedCommittedText = nil
         translationCoordinator.reset()
         lastLiveCommitTranslationSource = ""
 
         let granted = await AudioRecorder.ensureMicrophonePermission()
+        guard sessionGeneration == gen else { return }
         microphonePermissionDenied = !granted
         guard granted else {
             cues.play(.error, soundEnabled: soundsEnabled, hapticsEnabled: hapticsEnabled)
@@ -527,64 +545,85 @@ final class DictationController {
         liveDetectedLanguage = selectedLanguage == .auto ? nil : selectedLanguage.rawValue
         liveEngineName = nil
 
+        // Create the bounded streaming pipe BEFORE opening the microphone so early syllables are buffered
+        // immediately while TinyASR initializes off the main thread (never delaying mic open on cold Action Button launch).
+        var liveStream: AsyncStream<[Float]>?
         if liveStreamingEnabled {
-            await startLiveStreamingPipeline()
+            let (stream, cont) = AsyncStream.makeStream(of: [Float].self, bufferingPolicy: .bufferingNewest(400))
+            audioChunkContinuation = cont
+            liveStream = stream
         }
 
         do {
             try await recorder.start(preferBuiltInMic: preferBuiltInMic)
+            guard sessionGeneration == gen else {
+                _ = await recorder.stop()
+                audioChunkContinuation?.finish()
+                audioChunkContinuation = nil
+                return
+            }
             cues.play(.start, soundEnabled: soundsEnabled, hapticsEnabled: hapticsEnabled)
             audioLevels = Array(repeating: 0.08, count: 7)
             recordingStartDate = Date()
             recordingElapsed = 0
             phase = .recording
             startElapsedTimer()
+
+            if let stream = liveStream {
+                startLiveStreamingPipeline(stream: stream, generation: gen)
+            }
         } catch {
+            audioChunkContinuation?.finish()
+            audioChunkContinuation = nil
             await tearDownLiveStreaming(cancel: true)
+            guard sessionGeneration == gen else { return }
             cues.play(.error, soundEnabled: soundsEnabled, hapticsEnabled: hapticsEnabled)
             phase = .error(error.localizedDescription)
         }
     }
 
-    private func startLiveStreamingPipeline() async {
-        await tearDownLiveStreaming(cancel: true)
-
+    private func startLiveStreamingPipeline(stream: AsyncStream<[Float]>, generation gen: UInt64) {
         let chosenLang = selectedLanguage
         let chosenEngine = selectedEngine
         let fallbackCode = effectiveFallbackLanguageCode()
         let contextBefore = continuationEnabled ? liveBaseTranscript : nil
         let hints = vocabulary.hints(for: chosenLang == .auto ? fallbackCode : chosenLang.rawValue, context: contextBefore ?? "")
+        let engineRef = engine
 
-        let (stream, cont) = AsyncStream.makeStream(of: [Float].self)
-        audioChunkContinuation = cont
         liveSessionActive = true
+        liveEngineName = chosenEngine.rawValue
 
-        // Try live Apple Speech progressive session if explicitly selected and language is fixed + installed
-        if chosenEngine == .appleSpeech, chosenLang != .auto, #available(iOS 26.0, *) {
-            if let appleSession = try? await AppleSpeechLiveSession.start(
-                languageCode: chosenLang.rawValue,
-                terms: hints,
-                onUpdate: { [weak self] update in
-                    Task { @MainActor [weak self] in
-                        self?.handleLiveTranscriptUpdate(update, engineName: SpeechEngineChoice.appleSpeech.rawValue)
+        liveStreamTask = Task.detached(priority: .userInitiated) { [weak self] in
+            // Try live Apple Speech progressive session if explicitly selected and language is fixed + installed
+            if chosenEngine == .appleSpeech, chosenLang != .auto, #available(iOS 26.0, *) {
+                if let appleSession = try? await AppleSpeechLiveSession.start(
+                    languageCode: chosenLang.rawValue,
+                    terms: hints,
+                    onUpdate: { [weak self] update in
+                        Task { @MainActor [weak self] in
+                            guard let self, self.sessionGeneration == gen else { return }
+                            self.handleLiveTranscriptUpdate(update, engineName: SpeechEngineChoice.appleSpeech.rawValue)
+                        }
                     }
-                }
-            ) {
-                activeAppleLiveSession = appleSession
-                liveEngineName = SpeechEngineChoice.appleSpeech.rawValue
-                liveStreamTask = Task.detached(priority: .userInitiated) {
+                ) {
+                    await MainActor.run { [weak self] in
+                        guard let self, self.sessionGeneration == gen else { return }
+                        self.activeAppleLiveSession = appleSession
+                        self.liveEngineName = SpeechEngineChoice.appleSpeech.rawValue
+                    }
                     for await chunk in stream {
+                        if Task.isCancelled { break }
                         await appleSession.push(chunk)
                     }
+                    return
                 }
-                return
             }
-        }
 
-        // Default & fallback: TinyASR live streaming session with continuous beam refinement
-        liveEngineName = SpeechEngineChoice.tinyASR.rawValue
-        let engineRef = engine
-        liveStreamTask = Task.detached(priority: .userInitiated) { [weak self] in
+            // Default & fallback: TinyASR live streaming session with continuous beam refinement
+            await MainActor.run { [weak self] in
+                guard let self, self.sessionGeneration == gen else { return }
+                self.liveEngineName = SpeechEngineChoice.tinyASR.rawValue
+            }
             do {
                 let lockedLang = try await engineRef.startLiveSession(
                     language: chosenLang,
@@ -594,14 +633,16 @@ final class DictationController {
                 )
                 if let lockedLang {
                     await MainActor.run { [weak self] in
-                        self?.liveDetectedLanguage = lockedLang
+                        guard let self, self.sessionGeneration == gen else { return }
+                        self.liveDetectedLanguage = lockedLang
                     }
                 }
                 for await chunk in stream {
                     if Task.isCancelled { break }
                     if let update = try await engineRef.pushLiveAudio(chunk) {
                         await MainActor.run { [weak self] in
-                            self?.handleLiveTranscriptUpdate(update, engineName: SpeechEngineChoice.tinyASR.rawValue)
+                            guard let self, self.sessionGeneration == gen else { return }
+                            self.handleLiveTranscriptUpdate(update, engineName: SpeechEngineChoice.tinyASR.rawValue)
                         }
                     }
                 }
@@ -615,29 +656,13 @@ final class DictationController {
         guard phase == .recording else { return }
 
         let langChanged = liveDetectedLanguage != update.resolvedLanguage
-        let committedChanged = liveCommittedText != update.committedText
         liveDetectedLanguage = update.resolvedLanguage
         liveEngineName = engineName
         liveCommittedText = update.committedText
-        if committedChanged {
-            liveRefinedCommittedText = nil
-        }
         livePartialText = update.partialText
 
         if langChanged && translationTarget.isEnabled {
             refreshTranslationAvailability()
-        }
-
-        // Continuous contextual homophone refinement on settled sentences while speaking
-        if contextualRefinementEnabled,
-           update.didRefineCommit,
-           !update.committedText.isEmpty,
-           update.committedText != lastLiveRefinedCommittedSource,
-           update.committedText.split(whereSeparator: \.isWhitespace).count >= 6 {
-            scheduleLiveContextualRefinement(
-                committedSnapshot: update.committedText,
-                languageCode: update.resolvedLanguage
-            )
         }
 
         // Real-time translation with continuous improvement
@@ -645,25 +670,6 @@ final class DictationController {
             sourceCode: update.resolvedLanguage,
             immediate: update.didRefineCommit
         )
-    }
-
-    private func scheduleLiveContextualRefinement(committedSnapshot: String, languageCode: String) {
-        lastLiveRefinedCommittedSource = committedSnapshot
-        let hints = vocabulary.hints(for: languageCode, context: liveBaseTranscript)
-        liveContextRefinementTask?.cancel()
-        liveContextRefinementTask = Task {
-            let outcome = await contextualRefiner.refine(
-                text: committedSnapshot,
-                languageCode: languageCode,
-                vocabulary: hints
-            )
-            guard !Task.isCancelled,
-                  self.phase == .recording,
-                  self.liveCommittedText == committedSnapshot,
-                  outcome.didChange else { return }
-            self.liveRefinedCommittedText = outcome.text
-            self.triggerLiveTranslationIfReady(sourceCode: languageCode, immediate: true)
-        }
     }
 
     private func triggerLiveTranslationIfReady(sourceCode: String, immediate didRefineCommit: Bool) {
@@ -719,33 +725,39 @@ final class DictationController {
     }
 
     func cancelRecording() {
-        guard phase == .recording else { return }
+        guard phase == .recording || phase == .starting else { return }
+        sessionGeneration &+= 1
+        let gen = sessionGeneration
+        phase = .stopping
         stopElapsedTimer()
         audioLevels = Array(repeating: 0, count: 7)
         recordingElapsed = 0
         liveCommittedText = ""
         livePartialText = ""
         liveBaseTranscript = ""
-        liveContextRefinementTask?.cancel()
-        liveContextRefinementTask = nil
-        liveRefinedCommittedText = nil
         translationCoordinator.reset()
         isTranslating = false
         cues.play(.cancel, soundEnabled: soundsEnabled, hapticsEnabled: hapticsEnabled)
-        phase = .idle
         Task { [weak self, recorder] in
             _ = await recorder.stop()
             await self?.tearDownLiveStreaming(cancel: true)
+            await MainActor.run { [weak self] in
+                guard let self, self.sessionGeneration == gen else { return }
+                self.phase = .idle
+            }
         }
     }
 
     func stopAndTranscribe() async {
         guard phase == .recording else { return }
+        let gen = sessionGeneration
+        phase = .stopping
         beginBackgroundTranscriptionTask()
         defer { endBackgroundTranscriptionTask() }
 
         stopElapsedTimer()
         let samples = await recorder.stop()
+        guard sessionGeneration == gen else { return }
         let audioSeconds = Double(samples.count) / 16_000.0
         audioLevels = Array(repeating: 0, count: 7)
         cues.play(.stop, soundEnabled: soundsEnabled, hapticsEnabled: hapticsEnabled)
@@ -829,9 +841,6 @@ final class DictationController {
             liveCommittedText = ""
             livePartialText = ""
             liveBaseTranscript = ""
-            liveContextRefinementTask?.cancel()
-            liveContextRefinementTask = nil
-            liveRefinedCommittedText = nil
 
             let elapsed = CFAbsoluteTimeGetCurrent() - started
             guard !recognizedText.isEmpty else {
@@ -842,6 +851,19 @@ final class DictationController {
 
             let rawFinalTranscript = buildFinalTranscript(newText: recognizedText)
             var finalTranscript = rawFinalTranscript
+
+            // Persist raw ASR transcript & audio FIRST so a background task expiration or LLM delay never loses speech.
+            let persistedRecordID = await commitFinalState(
+                finalTranscript: rawFinalTranscript,
+                capturedSamples: samples,
+                languageCode: resolvedCode,
+                engineUsed: engineLabel,
+                audioSeconds: audioSeconds,
+                processingSeconds: elapsed,
+                translatedText: nil,
+                targetLanguageCode: nil,
+                triggerAutoCopy: false
+            )
 
             // Optional domain-neutral on-device contextual refinement (strict phonetic guard, reversible)
             if contextualRefinementEnabled {
@@ -857,12 +879,17 @@ final class DictationController {
                     preRefinementTranscript = rawFinalTranscript
                     lastContextualChanges = outcome.changes
                     finalTranscript = outcome.text
+                    isProgrammaticEdit = true
+                    transcript = finalTranscript
+                    isProgrammaticEdit = false
+                    lastInsertedText = finalTranscript
+                    continuation.record(revision: editRevision, inserted: finalTranscript)
+                    history.update(id: persistedRecordID, text: finalTranscript)
                 }
             }
 
             // Final coherent translation pass over the complete refined transcript
             var finalTranslation: String? = nil
-            var usedTargetCode: String? = nil
             if let targetCode = translationTarget.languageCode {
                 if resolvedCode.lowercased() == targetCode.lowercased() {
                     translationPackStatus = .sameLanguage
@@ -878,8 +905,13 @@ final class DictationController {
                             to: targetCode
                         ), !translated.isEmpty {
                             finalTranslation = translated
-                            usedTargetCode = targetCode
                             translatedTranscript = translated
+                            history.update(
+                                id: persistedRecordID,
+                                text: finalTranscript,
+                                translatedText: translated,
+                                targetLanguageCode: targetCode
+                            )
                         }
                         isTranslating = false
                     }
@@ -888,16 +920,20 @@ final class DictationController {
                 translatedTranscript = ""
             }
 
-            commitFinalState(
-                finalTranscript: finalTranscript,
-                capturedSamples: samples,
-                languageCode: resolvedCode,
-                engineUsed: engineLabel,
-                audioSeconds: audioSeconds,
-                processingSeconds: elapsed,
-                translatedText: finalTranslation,
-                targetLanguageCode: usedTargetCode
-            )
+            if autoCopy {
+                let useTranslation = (autoCopyTarget == .translationWhenActive)
+                let textToCopy = (useTranslation ? finalTranslation : nil) ?? finalTranscript
+                let banner = (useTranslation && finalTranslation != nil)
+                    ? L10n.tr("banner.translation_copied")
+                    : L10n.tr("banner.copied")
+                if UIApplication.shared.applicationState == .active {
+                    copyText(textToCopy, banner: banner)
+                } else {
+                    UIPasteboard.general.string = textToCopy
+                    pendingClipboardText = textToCopy
+                }
+            }
+
             phase = .idle
             cues.notifySuccess(hapticsEnabled: hapticsEnabled)
         } catch {
@@ -919,6 +955,7 @@ final class DictationController {
         return newText
     }
 
+    @discardableResult
     private func commitFinalState(
         finalTranscript: String,
         capturedSamples: [Float],
@@ -927,8 +964,9 @@ final class DictationController {
         audioSeconds: Double,
         processingSeconds: Double,
         translatedText: String?,
-        targetLanguageCode: String?
-    ) {
+        targetLanguageCode: String?,
+        triggerAutoCopy: Bool = true
+    ) async -> UUID {
         let wasAppending = continuationEnabled
             && !transcript.isEmpty
             && finalTranscript.count > transcript.count
@@ -945,14 +983,22 @@ final class DictationController {
         lastProcessingSeconds = processingSeconds
         continuation.record(revision: editRevision, inserted: finalTranscript)
 
-        if let existingID = activeRecordID, wasAppending, let currentTop = history.records.first, currentTop.id == existingID {
-            var savedFile = currentTop.audioFilename
-            if saveAudioEnabled && !capturedSamples.isEmpty {
-                savedFile = try? AudioStorage.saveM4A(
-                    samples: capturedSamples,
-                    recordID: existingID,
-                    appendingToExistingFilename: currentTop.audioFilename
-                )
+        let recordID: UUID
+        if let existingID = activeRecordID, wasAppending, let existing = history.record(for: existingID) {
+            recordID = existingID
+            let existingFilename = existing.audioFilename
+            let shouldSaveAudio = saveAudioEnabled && !capturedSamples.isEmpty
+            let savedFile: String?
+            if shouldSaveAudio {
+                savedFile = await Task.detached(priority: .userInitiated) {
+                    try? AudioStorage.saveM4A(
+                        samples: capturedSamples,
+                        recordID: existingID,
+                        appendingToExistingFilename: existingFilename
+                    )
+                }.value ?? existingFilename
+            } else {
+                savedFile = existingFilename
             }
             activeAudioFilename = savedFile
             history.update(
@@ -960,16 +1006,20 @@ final class DictationController {
                 text: finalTranscript,
                 translatedText: translatedText,
                 targetLanguageCode: targetLanguageCode,
-                audioFilename: savedFile
+                audioFilename: savedFile,
+                audioDurationSeconds: existing.audioDurationSeconds + audioSeconds
             )
         } else {
             let newID = UUID()
-            var savedFile: String? = nil
-            if saveAudioEnabled && !capturedSamples.isEmpty {
-                savedFile = try? AudioStorage.saveM4A(
-                    samples: capturedSamples,
-                    recordID: newID
-                )
+            recordID = newID
+            let shouldSaveAudio = saveAudioEnabled && !capturedSamples.isEmpty
+            let savedFile: String?
+            if shouldSaveAudio {
+                savedFile = await Task.detached(priority: .userInitiated) {
+                    try? AudioStorage.saveM4A(samples: capturedSamples, recordID: newID)
+                }.value
+            } else {
+                savedFile = nil
             }
             let record = DictationRecord(
                 id: newID,
@@ -988,9 +1038,9 @@ final class DictationController {
         }
         refreshSavedAudioStorage()
 
-        if autoCopy {
-            let useTranslation = (autoCopyTarget == .translationWhenActive),
-                textToCopy = (useTranslation ? translatedText : nil) ?? finalTranscript
+        if triggerAutoCopy && autoCopy {
+            let useTranslation = (autoCopyTarget == .translationWhenActive)
+            let textToCopy = (useTranslation ? translatedText : nil) ?? finalTranscript
             let banner = (useTranslation && translatedText != nil)
                 ? L10n.tr("banner.translation_copied")
                 : L10n.tr("banner.copied")
@@ -1002,6 +1052,7 @@ final class DictationController {
                 pendingClipboardText = textToCopy
             }
         }
+        return recordID
     }
 
     func startNewDictationSession() {
@@ -1044,8 +1095,9 @@ final class DictationController {
         suggestedTerms = []
         lastContextualChanges = []
         preRefinementTranscript = nil
-        continuation.clear()
         editRevision += 1
+        // Restore continuation anchor so "Resume in Dictate" appends cleanly to the loaded record.
+        continuation.record(revision: editRevision, inserted: record.text)
     }
 
     func undoContextualRefinement() {
@@ -1109,8 +1161,18 @@ final class DictationController {
         continuation.clear()
         lastContextualChanges = []
         preRefinementTranscript = nil
+        let clearStaleTranslation = !translationTarget.isEnabled
+        if clearStaleTranslation {
+            translatedTranscript = ""
+        }
         if let activeID = activeRecordID {
-            history.update(id: activeID, text: updated)
+            let capturedRev = editRevision
+            editPersistTask?.cancel()
+            editPersistTask = Task {
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled, self.activeRecordID == activeID, self.editRevision == capturedRev else { return }
+                self.history.update(id: activeID, text: updated, clearTranslation: clearStaleTranslation)
+            }
         }
 
         // Re-translate automatically when user edits the transcript

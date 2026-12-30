@@ -37,19 +37,34 @@ final class AudioRecorder: @unchecked Sendable {
     private let streamChunkSize = 2560 // 160 ms at 16 kHz
     private var running = false
     private var paused = false
+    private var preferBuiltInMicCurrent = true
     private var retainInMemory = true
     private var diskWriter: DiskAudioStreamWriter?
     private var smoothedLevel: Float = 0
+    private var totalCapturedFrames: Int64 = 0
+    private var lastFrameTimestamp: CFAbsoluteTime = 0
     private var interruptionObserver: NSObjectProtocol?
+    private var configChangeObserver: NSObjectProtocol?
+    private var mediaResetObserver: NSObjectProtocol?
+    private var watchdogTimer: DispatchSourceTimer?
 
     var onLevelUpdate: (@Sendable (Float) -> Void)?
     var onSamplesChunk: (@Sendable ([Float]) -> Void)?
     var onInterruption: (@Sendable () -> Void)?
+    var onInterruptionEnded: (@Sendable (Bool) -> Void)?
+    var onCaptureFailure: (@Sendable (String) -> Void)?
+    var onCaptureStalled: (@Sendable () -> Void)?
+
+    var capturedDurationSeconds: Double {
+        lock.lock()
+        let frames = totalCapturedFrames
+        lock.unlock()
+        return Double(frames) / 16_000.0
+    }
 
     deinit {
-        if let observer = interruptionObserver {
-            NotificationCenter.default.removeObserver(observer)
-        }
+        removeObservers()
+        stopWatchdog()
     }
 
     static func ensureMicrophonePermission() async -> Bool {
@@ -161,8 +176,7 @@ final class AudioRecorder: @unchecked Sendable {
             throw RecorderError.formatUnavailable
         }
 
-        conv.sampleRateConverterQuality = AVAudioQuality.max.rawValue
-        conv.sampleRateConverterAlgorithm = AVSampleRateConverterAlgorithm_Mastering
+        conv.sampleRateConverterQuality = AVAudioQuality.high.rawValue
         converter = conv
 
         input.installTap(onBus: 0, bufferSize: 1024, format: inFormat) { [weak self] buffer, _ in
@@ -177,6 +191,7 @@ final class AudioRecorder: @unchecked Sendable {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             throw RecorderError.audioSessionFailed(error.localizedDescription)
         }
+        installEngineConfigObserver()
     }
 
     private func startSync(
@@ -185,6 +200,7 @@ final class AudioRecorder: @unchecked Sendable {
         diskStreamWriter: DiskAudioStreamWriter?
     ) throws {
         guard !running else { return }
+        self.preferBuiltInMicCurrent = preferBuiltInMic
         try configureAudioSession(preferBuiltInMic: preferBuiltInMic)
 
         lock.lock()
@@ -192,16 +208,21 @@ final class AudioRecorder: @unchecked Sendable {
         streamBuffer.removeAll(keepingCapacity: true)
         self.retainInMemory = retainInMemory
         self.diskWriter = diskStreamWriter
+        self.totalCapturedFrames = 0
+        self.lastFrameTimestamp = CFAbsoluteTimeGetCurrent()
         smoothedLevel = 0
         running = true
         paused = false
         lock.unlock()
 
-        installInterruptionObserver()
+        installSessionObservers()
 
         do {
             try startEngineTap()
+            startWatchdog()
         } catch {
+            removeObservers()
+            stopWatchdog()
             lock.lock()
             running = false
             paused = false
@@ -214,6 +235,11 @@ final class AudioRecorder: @unchecked Sendable {
     private func pauseSync() {
         guard running, !paused else { return }
         paused = true
+        stopWatchdog()
+        if let obs = configChangeObserver {
+            NotificationCenter.default.removeObserver(obs)
+            configChangeObserver = nil
+        }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         converter = nil
@@ -231,15 +257,18 @@ final class AudioRecorder: @unchecked Sendable {
 
     private func resumeSync(preferBuiltInMic: Bool) throws {
         guard running, paused else { return }
+        self.preferBuiltInMicCurrent = preferBuiltInMic
         try configureAudioSession(preferBuiltInMic: preferBuiltInMic)
         try startEngineTap()
+        lock.lock()
+        lastFrameTimestamp = CFAbsoluteTimeGetCurrent()
+        lock.unlock()
         paused = false
+        startWatchdog()
     }
 
-    private func installInterruptionObserver() {
-        if let existing = interruptionObserver {
-            NotificationCenter.default.removeObserver(existing)
-        }
+    private func installSessionObservers() {
+        removeObservers()
         interruptionObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
             object: AVAudioSession.sharedInstance(),
@@ -247,10 +276,97 @@ final class AudioRecorder: @unchecked Sendable {
         ) { [weak self] note in
             guard let self,
                   let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                  let type = AVAudioSession.InterruptionType(rawValue: raw),
-                  type == .began else { return }
-            self.onInterruption?()
+                  let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+            switch type {
+            case .began:
+                self.onInterruption?()
+            case .ended:
+                let optRaw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                let shouldResume = AVAudioSession.InterruptionOptions(rawValue: optRaw).contains(.shouldResume)
+                self.onInterruptionEnded?(shouldResume)
+            @unknown default:
+                break
+            }
         }
+
+        mediaResetObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: nil
+        ) { [weak self] _ in
+            self?.recoverFromRouteOrMediaReset()
+        }
+    }
+
+    private func installEngineConfigObserver() {
+        if let obs = configChangeObserver {
+            NotificationCenter.default.removeObserver(obs)
+            configChangeObserver = nil
+        }
+        configChangeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: nil
+        ) { [weak self] _ in
+            self?.recoverFromRouteOrMediaReset()
+        }
+    }
+
+    private func removeObservers() {
+        if let obs = interruptionObserver {
+            NotificationCenter.default.removeObserver(obs)
+            interruptionObserver = nil
+        }
+        if let obs = configChangeObserver {
+            NotificationCenter.default.removeObserver(obs)
+            configChangeObserver = nil
+        }
+        if let obs = mediaResetObserver {
+            NotificationCenter.default.removeObserver(obs)
+            mediaResetObserver = nil
+        }
+    }
+
+    /// Rebuilds the AVAudioEngine tap seamlessly when Bluetooth/AirPods/CarPlay routes change or media services reset.
+    private func recoverFromRouteOrMediaReset() {
+        sessionQueue.async { [weak self] in
+            guard let self, self.running, !self.paused else { return }
+            self.engine.inputNode.removeTap(onBus: 0)
+            self.engine.stop()
+            self.converter = nil
+            do {
+                try self.configureAudioSession(preferBuiltInMic: self.preferBuiltInMicCurrent)
+                try self.startEngineTap()
+                self.lock.lock()
+                self.lastFrameTimestamp = CFAbsoluteTimeGetCurrent()
+                self.lock.unlock()
+            } catch {
+                self.onCaptureFailure?(error.localizedDescription)
+            }
+        }
+    }
+
+    private func startWatchdog() {
+        stopWatchdog()
+        let timer = DispatchSource.makeTimerSource(queue: sessionQueue)
+        timer.schedule(deadline: .now() + 2.5, repeating: 2.0)
+        timer.setEventHandler { [weak self] in
+            guard let self, self.running, !self.paused else { return }
+            self.lock.lock()
+            let elapsedSinceFrame = CFAbsoluteTimeGetCurrent() - self.lastFrameTimestamp
+            self.lock.unlock()
+            if elapsedSinceFrame > 2.5 {
+                self.onCaptureStalled?()
+                self.recoverFromRouteOrMediaReset()
+            }
+        }
+        watchdogTimer = timer
+        timer.resume()
+    }
+
+    private func stopWatchdog() {
+        watchdogTimer?.cancel()
+        watchdogTimer = nil
     }
 
     private func handle(buffer: AVAudioPCMBuffer, inFormat: AVAudioFormat) {
@@ -288,6 +404,8 @@ final class AudioRecorder: @unchecked Sendable {
             var writerRef: DiskAudioStreamWriter?
 
             lock.lock()
+            totalCapturedFrames += Int64(n)
+            lastFrameTimestamp = CFAbsoluteTimeGetCurrent()
             let bufPtr = UnsafeBufferPointer(start: ch, count: n)
             if retainInMemory {
                 samples.append(contentsOf: bufPtr)
@@ -320,6 +438,8 @@ final class AudioRecorder: @unchecked Sendable {
         let wasPaused = paused
         running = false
         paused = false
+        stopWatchdog()
+        removeObservers()
         if !wasPaused {
             engine.inputNode.removeTap(onBus: 0)
             engine.stop()

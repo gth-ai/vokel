@@ -44,6 +44,7 @@ struct RecordDetailView: View {
         if record.kind == .meeting
             || record.meetingReport != nil
             || record.reportStatus == .generating
+            || record.reportStatus == .partial
             || record.reportStatus == .failed {
             panes.append(.report)
         }
@@ -73,6 +74,11 @@ struct RecordDetailView: View {
                             }
                         }
                     }
+                    .onChange(of: record.audioFilename) { _, newFilename in
+                        if let newFilename {
+                            controller.playback.prepareIfNeeded(filename: newFilename)
+                        }
+                    }
             } else {
                 ContentUnavailableView(
                     L10n.tr("detail.not_found.title"),
@@ -87,7 +93,7 @@ struct RecordDetailView: View {
     private func initializePaneIfNeeded(for record: DictationRecord) {
         guard !hasInitializedPane else { return }
         hasInitializedPane = true
-        if record.kind == .meeting && (record.meetingReport != nil || record.reportStatus == .generating) {
+        if record.kind == .meeting && (record.meetingReport != nil || record.reportStatus == .generating || record.reportStatus == .partial) {
             activePane = .report
         } else {
             activePane = .transcript
@@ -399,6 +405,28 @@ struct RecordDetailView: View {
             .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous).stroke(DesignTokens.Colors.border, lineWidth: 1))
         } else if let report = record.meetingReport {
             VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
+                if let coverage = record.reportCoverage, coverage.isPartial {
+                    HStack(alignment: .top, spacing: DesignTokens.Spacing.sm) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(DesignTokens.Colors.warning)
+                        Text(L10n.tr("report.partial.banner", coverage.processedBlocks, coverage.totalBlocks))
+                            .font(.footnote)
+                            .foregroundStyle(DesignTokens.Colors.inkPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(DesignTokens.Spacing.md)
+                    .background(
+                        DesignTokens.Colors.warning.opacity(DesignTokens.Opacity.subtleFill),
+                        in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+                            .stroke(DesignTokens.Colors.warning.opacity(DesignTokens.Opacity.borderAccent), lineWidth: 1)
+                    )
+                    .accessibilityIdentifier("vokel.detail.partialBanner")
+                }
+
                 reportSectionCard(title: L10n.tr("report.section.summary"), icon: "text.quote", iconColor: DesignTokens.Colors.accentTeal, accessibilityID: "vokel.detail.summaryHeading") {
                     Text(report.executiveSummary.isEmpty ? L10n.tr("report.empty.summary") : report.executiveSummary)
                         .font(.body)

@@ -2,45 +2,123 @@ import AVFoundation
 import Foundation
 import Observation
 
-/// Streams 16 kHz mono Float32 samples directly to a temporary CAF file on disk so multi-hour meetings
-/// keep constant tiny RAM instead of buffering hundreds of megabytes in memory.
+/// Streams 16 kHz mono samples directly to CAF on disk (single file or rotating 5-minute Int16 CAF segments
+/// inside a durable session directory) so multi-hour meetings keep tiny flat RAM and survive abrupt termination.
 final class DiskAudioStreamWriter: @unchecked Sendable {
     private let queue = DispatchQueue(label: "ca.gth.vokel.diskWriter", qos: .utility)
-    private let format = AVAudioFormat(
+    private let processingFormat = AVAudioFormat(
         commonFormat: .pcmFormatFloat32,
         sampleRate: 16_000,
         channels: 1,
         interleaved: false
     )!
+    private let fileSettings: [String: Any]
     private var file: AVAudioFile?
-    let tempURL: URL
-    private var frameCount: Int64 = 0
+    private let sessionDirectory: URL?
+    private let maxFramesPerSegment: Int64
+    private var currentSegmentFrames: Int64 = 0
+    private var segmentIndex: Int = 0
+    private var writtenURLs: [URL] = []
+    private var totalFrameCount: Int64 = 0
+    private var reportedWriteError = false
 
+    let tempURL: URL
+    var onWriteError: (@Sendable (String) -> Void)?
+
+    /// Single-file Float32 CAF writer (kept for direct tests & short temporary streams).
     init(tempURL: URL) throws {
         self.tempURL = tempURL
+        self.sessionDirectory = nil
+        self.maxFramesPerSegment = Int64.max
+        self.fileSettings = processingFormat.settings
         try? FileManager.default.removeItem(at: tempURL)
         self.file = try AVAudioFile(
             forWriting: tempURL,
-            settings: format.settings,
+            settings: fileSettings,
             commonFormat: .pcmFormatFloat32,
             interleaved: false
         )
+        self.writtenURLs = [tempURL]
+    }
+
+    /// Durable rotating Int16 PCM CAF writer (~115 MB/h, rotating every `segmentDurationSeconds` so
+    /// prior closed segments stay readable even after a sudden OS kill).
+    init(sessionDirectory: URL, segmentDurationSeconds: Int = 300) throws {
+        try FileManager.default.createDirectory(at: sessionDirectory, withIntermediateDirectories: true)
+        self.sessionDirectory = sessionDirectory
+        self.maxFramesPerSegment = Int64(max(10, segmentDurationSeconds)) * 16_000
+        self.fileSettings = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 16_000,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false
+        ]
+        let firstURL = sessionDirectory.appendingPathComponent("audio-0001.caf")
+        self.tempURL = firstURL
+        self.segmentIndex = 1
+        try? FileManager.default.removeItem(at: firstURL)
+        self.file = try AVAudioFile(
+            forWriting: firstURL,
+            settings: fileSettings,
+            commonFormat: .pcmFormatFloat32,
+            interleaved: false
+        )
+        self.writtenURLs = [firstURL]
+    }
+
+    private func rotateSegmentLocked() throws {
+        guard let dir = sessionDirectory else { return }
+        file = nil // Closes and flushes header of the completed segment
+        segmentIndex += 1
+        currentSegmentFrames = 0
+        let nextURL = dir.appendingPathComponent(String(format: "audio-%04d.caf", segmentIndex))
+        try? FileManager.default.removeItem(at: nextURL)
+        file = try AVAudioFile(
+            forWriting: nextURL,
+            settings: fileSettings,
+            commonFormat: .pcmFormatFloat32,
+            interleaved: false
+        )
+        writtenURLs.append(nextURL)
     }
 
     func append(_ samples: [Float]) {
         guard !samples.isEmpty else { return }
         queue.async { [weak self] in
-            guard let self, let file = self.file else { return }
+            guard let self else { return }
+            if self.sessionDirectory != nil,
+               self.currentSegmentFrames >= self.maxFramesPerSegment {
+                do {
+                    try self.rotateSegmentLocked()
+                } catch {
+                    if !self.reportedWriteError {
+                        self.reportedWriteError = true
+                        self.onWriteError?(error.localizedDescription)
+                    }
+                    return
+                }
+            }
+            guard let file = self.file else { return }
             let count = AVAudioFrameCount(samples.count)
-            guard let buffer = AVAudioPCMBuffer(pcmFormat: self.format, frameCapacity: count) else { return }
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: self.processingFormat, frameCapacity: count) else { return }
             buffer.frameLength = count
             samples.withUnsafeBufferPointer { ptr in
                 if let base = ptr.baseAddress {
                     buffer.floatChannelData![0].update(from: base, count: samples.count)
                 }
             }
-            if (try? file.write(from: buffer)) != nil {
-                self.frameCount += Int64(samples.count)
+            do {
+                try file.write(from: buffer)
+                self.totalFrameCount += Int64(samples.count)
+                self.currentSegmentFrames += Int64(samples.count)
+            } catch {
+                if !self.reportedWriteError {
+                    self.reportedWriteError = true
+                    self.onWriteError?(error.localizedDescription)
+                }
             }
         }
     }
@@ -53,9 +131,203 @@ final class DiskAudioStreamWriter: @unchecked Sendable {
                     return
                 }
                 self.file = nil
-                continuation.resume(returning: self.frameCount)
+                continuation.resume(returning: self.totalFrameCount)
             }
         }
+    }
+
+    func completedFileURLs() async -> [URL] {
+        await withCheckedContinuation { continuation in
+            queue.async { [weak self] in
+                guard let self else {
+                    continuation.resume(returning: [])
+                    return
+                }
+                let existing = self.writtenURLs.filter { FileManager.default.fileExists(atPath: $0.path) }
+                continuation.resume(returning: existing)
+            }
+        }
+    }
+}
+
+/// Durable on-disk write-ahead journal for active meetings under `Application Support/Vokel/ActiveSessions/<UUID>/`.
+/// Preserves metadata, segments, markers, and rotating audio segments across unexpected iOS kills.
+struct MeetingSessionManifest: Codable, Equatable, Sendable {
+    let sessionID: UUID
+    let createdAt: Date
+    let title: String
+    let languageCode: String
+    let candidateLanguageCodes: [String]
+    let generateReport: Bool
+    let saveAudio: Bool
+}
+
+struct RecoveredMeetingSession: Sendable {
+    let manifest: MeetingSessionManifest
+    let directory: URL
+    let segments: [MeetingSegment]
+    let markers: [MeetingMarker]
+    let audioSegmentURLs: [URL]
+}
+
+final class MeetingSessionJournal: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "ca.gth.vokel.meetingJournal", qos: .utility)
+    let sessionID: UUID
+    let directory: URL
+    private let segmentsURL: URL
+    private let markersURL: URL
+
+    static var sessionsRootDirectory: URL {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let dir = support
+            .appendingPathComponent("Vokel", isDirectory: true)
+            .appendingPathComponent("ActiveSessions", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    init(manifest: MeetingSessionManifest, rootDirectory: URL = MeetingSessionJournal.sessionsRootDirectory) throws {
+        self.sessionID = manifest.sessionID
+        self.directory = rootDirectory.appendingPathComponent(manifest.sessionID.uuidString, isDirectory: true)
+        self.segmentsURL = directory.appendingPathComponent("segments.jsonl")
+        self.markersURL = directory.appendingPathComponent("markers.jsonl")
+
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let manifestURL = directory.appendingPathComponent("manifest.json")
+        let data = try JSONEncoder().encode(manifest)
+        try data.write(to: manifestURL, options: .atomic)
+    }
+
+    func appendSegment(_ segment: MeetingSegment) {
+        appendJSONLine(segment, to: segmentsURL)
+    }
+
+    func rewriteSegments(_ segments: [MeetingSegment]) {
+        queue.async { [segmentsURL] in
+            let encoder = JSONEncoder()
+            var out = Data()
+            for seg in segments {
+                if let line = try? encoder.encode(seg) {
+                    out.append(line)
+                    out.append(0x0A)
+                }
+            }
+            try? out.write(to: segmentsURL, options: .atomic)
+        }
+    }
+
+    func appendMarker(_ marker: MeetingMarker) {
+        appendJSONLine(marker, to: markersURL)
+    }
+
+    private func appendJSONLine<T: Encodable>(_ value: T, to url: URL) {
+        guard let encoded = try? JSONEncoder().encode(value) else { return }
+        var line = encoded
+        line.append(0x0A)
+        queue.async {
+            let fm = FileManager.default
+            if !fm.fileExists(atPath: url.path) {
+                try? line.write(to: url, options: .atomic)
+                return
+            }
+            if let handle = try? FileHandle(forWritingTo: url) {
+                defer { try? handle.close() }
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: line)
+            }
+        }
+    }
+
+    func flush() async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume()
+            }
+        }
+    }
+
+    func remove() {
+        let dir = directory
+        queue.async {
+            try? FileManager.default.removeItem(at: dir)
+        }
+    }
+
+    static func removeDirectory(_ dir: URL) {
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    /// Scans `ActiveSessions/` at app launch for any unfinalized meeting directories left behind by a crash/kill.
+    static func discoverOrphanedSessions(
+        excluding activeID: UUID? = nil,
+        rootDirectory: URL = sessionsRootDirectory
+    ) -> [RecoveredMeetingSession] {
+        let fm = FileManager.default
+        guard let dirs = try? fm.contentsOfDirectory(
+            at: rootDirectory,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+
+        let decoder = JSONDecoder()
+        var recovered: [RecoveredMeetingSession] = []
+
+        for dir in dirs {
+            let manifestURL = dir.appendingPathComponent("manifest.json")
+            guard let manifestData = try? Data(contentsOf: manifestURL),
+                  let manifest = try? decoder.decode(MeetingSessionManifest.self, from: manifestData) else {
+                continue
+            }
+            if manifest.sessionID == activeID { continue }
+
+            let segments: [MeetingSegment] = decodeJSONLines(
+                from: dir.appendingPathComponent("segments.jsonl"),
+                as: MeetingSegment.self,
+                decoder: decoder
+            )
+            let markers: [MeetingMarker] = decodeJSONLines(
+                from: dir.appendingPathComponent("markers.jsonl"),
+                as: MeetingMarker.self,
+                decoder: decoder
+            )
+            let audioFiles = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey])) ?? [])
+                .filter { $0.pathExtension.lowercased() == "caf" }
+                .filter { ((try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) > 1024 }
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+
+            if segments.isEmpty && markers.isEmpty && audioFiles.isEmpty {
+                try? fm.removeItem(at: dir)
+                continue
+            }
+
+            recovered.append(RecoveredMeetingSession(
+                manifest: manifest,
+                directory: dir,
+                segments: segments,
+                markers: markers,
+                audioSegmentURLs: audioFiles
+            ))
+        }
+
+        return recovered.sorted { $0.manifest.createdAt < $1.manifest.createdAt }
+    }
+
+    private static func decodeJSONLines<T: Decodable>(
+        from url: URL,
+        as type: T.Type,
+        decoder: JSONDecoder
+    ) -> [T] {
+        guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        var items: [T] = []
+        for line in raw.split(whereSeparator: \.isNewline) {
+            if let data = line.data(using: .utf8),
+               let obj = try? decoder.decode(T.self, from: data) {
+                items.append(obj)
+            }
+        }
+        return items
     }
 }
 
@@ -78,25 +350,45 @@ enum AudioStorage {
         directory.appendingPathComponent(filename)
     }
 
-    /// Encodes a disk-backed 16 kHz mono CAF stream into a compact AAC `.m4a` (~360 KB/min) off the main thread.
+    /// Encodes a single CAF stream into AAC `.m4a` and deletes the temporary CAF on success.
     static func encodeCAFToM4A(
         cafURL: URL,
         recordID: UUID,
         directory: URL = recordingsDirectory
     ) throws -> String {
+        try encodeCAFSegmentsToM4A(
+            cafURLs: [cafURL],
+            recordID: recordID,
+            directory: directory,
+            deleteSourceOnSuccess: true
+        )
+    }
+
+    /// Encodes one or more disk-backed 16 kHz mono CAF segments into a single compact AAC `.m4a` (~360 KB/min)
+    /// in 2-second blocks (~128 KB RAM). Tolerates a truncated final segment on crash recovery.
+    static func encodeCAFSegmentsToM4A(
+        cafURLs: [URL],
+        recordID: UUID,
+        directory: URL = recordingsDirectory,
+        deleteSourceOnSuccess: Bool = false
+    ) throws -> String {
+        guard !cafURLs.isEmpty else {
+            throw NSError(domain: "Vokel", code: 1)
+        }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let filename = "\(recordID.uuidString).m4a"
         let destURL = directory.appendingPathComponent(filename)
         let tempURL = directory.appendingPathComponent("\(recordID.uuidString).tmp.m4a")
         try? FileManager.default.removeItem(at: tempURL)
 
-        let reader = try AVAudioFile(forReading: cafURL)
         let outputSettings: [String: Any] = [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
             AVSampleRateKey: 16_000,
             AVNumberOfChannelsKey: 1,
             AVEncoderBitRateKey: 48_000
         ]
+
+        var totalWrittenFrames: Int64 = 0
         do {
             let writer = try AVAudioFile(
                 forWriting: tempURL,
@@ -104,24 +396,52 @@ enum AudioStorage {
                 commonFormat: .pcmFormatFloat32,
                 interleaved: false
             )
-            let chunkSize: AVAudioFrameCount = 32_000 // 2 s blocks -> constant ~128 KB RAM even for 2-hour meetings
-            guard let buffer = AVAudioPCMBuffer(pcmFormat: reader.processingFormat, frameCapacity: chunkSize) else {
-                throw NSError(domain: "Vokel", code: 2)
+            let chunkSize: AVAudioFrameCount = 32_000 // 2 s blocks -> constant ~128 KB RAM
+            for url in cafURLs {
+                guard let reader = try? AVAudioFile(forReading: url) else { continue }
+                guard let buffer = AVAudioPCMBuffer(pcmFormat: reader.processingFormat, frameCapacity: chunkSize) else {
+                    continue
+                }
+                while reader.framePosition < reader.length {
+                    buffer.frameLength = 0
+                    do {
+                        try reader.read(into: buffer, frameCount: chunkSize)
+                    } catch {
+                        break // Gracefully salvage readable prefix if final CAF was cut short by OS kill
+                    }
+                    if buffer.frameLength == 0 { break }
+                    try writer.write(from: buffer)
+                    totalWrittenFrames += Int64(buffer.frameLength)
+                }
             }
-            while reader.framePosition < reader.length {
-                buffer.frameLength = 0
-                try reader.read(into: buffer, frameCount: chunkSize)
-                if buffer.frameLength == 0 { break }
-                try writer.write(from: buffer)
-            }
+        }
+
+        guard totalWrittenFrames > 0 else {
+            try? FileManager.default.removeItem(at: tempURL)
+            throw NSError(domain: "Vokel", code: 3)
         }
 
         if FileManager.default.fileExists(atPath: destURL.path) {
             try FileManager.default.removeItem(at: destURL)
         }
         try FileManager.default.moveItem(at: tempURL, to: destURL)
-        try? FileManager.default.removeItem(at: cafURL)
+        if deleteSourceOnSuccess {
+            for url in cafURLs {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
         return filename
+    }
+
+    /// Probes the total readable audio duration across one or more CAF segments in seconds.
+    static func totalDurationSeconds(of cafURLs: [URL]) -> Double {
+        var total = 0.0
+        for url in cafURLs {
+            if let file = try? AVAudioFile(forReading: url), file.fileFormat.sampleRate > 0 {
+                total += Double(file.length) / file.fileFormat.sampleRate
+            }
+        }
+        return total
     }
 
     /// Saves 16 kHz mono Float32 samples to an AAC `.m4a` file (~360 KB/min).

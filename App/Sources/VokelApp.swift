@@ -31,6 +31,9 @@ struct VokelApp: App {
                     VokelShortcuts.updateAppShortcutParameters()
                     controller.onAppAppear()
                 }
+                .task {
+                    await meetingController.recoverOrphanedSessionsIfNeeded()
+                }
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .active {
                         controller.onReturnToForeground()

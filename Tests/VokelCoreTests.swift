@@ -878,13 +878,386 @@ final class VokelCoreTests: XCTestCase {
         XCTAssertEqual(finalResult.resolvedLanguage, "en", "Final active language should reflect the English closing speaker")
 
         let lower = finalResult.text.lowercased()
+        // Ban ambiguous cross-language tokens like "local" so both languages are genuinely proven.
         XCTAssertTrue(
-            lower.contains("bonjour") || lower.contains("dictée") || lower.contains("français") || lower.contains("local") || lower.contains("application"),
-            "Expected French portion preserved in final multilingual transcript, got: \(finalResult.text)"
+            lower.contains("bonjour") || lower.contains("dictée") || lower.contains("français"),
+            "Expected unambiguous French portion preserved in final multilingual transcript, got: \(finalResult.text)"
         )
         XCTAssertTrue(
-            lower.contains("hello") || lower.contains("test") || lower.contains("voice") || lower.contains("english") || lower.contains("quick") || lower.contains("local"),
-            "Expected English portion transcribed accurately after mid-meeting switch, got: \(finalResult.text)"
+            lower.contains("hello") || lower.contains("voice") || lower.contains("dictation") || lower.contains("english"),
+            "Expected unambiguous English portion transcribed accurately after mid-meeting switch, got: \(finalResult.text)"
         )
+        XCTAssertFalse(finalResult.segments.isEmpty, "Expected canonical timed segments on finishLiveSession")
+        XCTAssertTrue(finalResult.segments.contains { $0.languageCode == "fr" })
+        XCTAssertTrue(finalResult.segments.contains { $0.languageCode == "en" && $0.timestamp > 1.0 })
+    }
+
+    // MARK: - Lot A & Lot B Hardening Regression Tests
+
+    func testContextRefinementGuardRejectsAllHighRiskTrapPairsAndSingleQuoteDoesNotCrash() {
+        // Single-character quote candidates must never crash stripAccidentalQuotes.
+        XCTAssertFalse(ContextRefinementGuard.verifyAndApply(original: "Bonjour tout le monde.", candidate: "\"", languageCode: "fr").didChange)
+        XCTAssertFalse(ContextRefinementGuard.verifyAndApply(original: "Bonjour tout le monde.", candidate: "«", languageCode: "fr").didChange)
+
+        let englishTraps: [(String, String)] = [
+            ("We can deploy today without risk.", "We can't deploy today without risk."),
+            ("We can't deploy today without risk.", "We can deploy today without risk."),
+            ("You should approve this budget now.", "You shouldn't approve this budget now."),
+            ("They could finish the work tomorrow.", "They couldn't finish the work tomorrow."),
+            ("We need fifteen units for the lab.", "We need fifty units for the lab."),
+            ("The budget covers thirteen new licenses.", "The budget covers thirty new licenses."),
+            ("We ordered sixteen servers this morning.", "We ordered sixty servers this morning.")
+        ]
+        for (orig, cand) in englishTraps {
+            let outcome = ContextRefinementGuard.verifyAndApply(original: orig, candidate: cand, languageCode: "en")
+            XCTAssertFalse(outcome.didChange, "Trap pair must be rejected: '\(orig)' -> '\(cand)'")
+            XCTAssertEqual(outcome.text, orig)
+        }
+
+        let frenchTraps: [(String, String)] = [
+            ("Le dossier est posé dessus la table.", "Le dossier est posé dessous la table."),
+            ("Ce poisson vient directement de Shediac.", "Ce poison vient directement de Shediac."),
+            ("Je viendrai demain matin à neuf heures.", "Je viendrais demain matin à neuf heures."),
+            ("Nous aurons plus de budget en mars.", "Nous aurons moins de budget en mars.")
+        ]
+        for (orig, cand) in frenchTraps {
+            let outcome = ContextRefinementGuard.verifyAndApply(original: orig, candidate: cand, languageCode: "fr")
+            XCTAssertFalse(outcome.didChange, "French trap pair must be rejected: '\(orig)' -> '\(cand)'")
+            XCTAssertEqual(outcome.text, orig)
+        }
+    }
+
+    private struct TailFixingProposer: TextContextProposer {
+        func availability(for languageCode: String) -> ContextRefinerAvailability { .available }
+        func proposeCorrection(for text: String, languageCode: String, vocabulary: [String]) async throws -> String {
+            text.replacingOccurrences(of: "le port", with: "le porc")
+        }
+    }
+
+    @MainActor
+    func testContextualRefinerRefinesTrailingWindowBeyond2000Characters() async {
+        let prefixParagraph = String(repeating: "Nous validons le calendrier de production avec toute l'équipe de Moncton. ", count: 35)
+        let tailSentence = "Et pour le repas de midi, j'ai toujours préféré le port avec du riz sauté."
+        let longText = prefixParagraph + tailSentence
+        XCTAssertGreaterThan(longText.count, 2400)
+
+        let refiner = ContextualRefiner(proposer: TailFixingProposer())
+        let outcome = await refiner.refine(text: longText, languageCode: "fr", vocabulary: [])
+        XCTAssertTrue(outcome.didChange, "Long dictations > 2000 chars must refine trailing window instead of bailing out")
+        XCTAssertTrue(outcome.text.hasPrefix(prefixParagraph), "Earlier prefix outside trailing window must remain untouched")
+        XCTAssertTrue(outcome.text.hasSuffix("j'ai toujours préféré le porc avec du riz sauté."))
+    }
+
+    func testHistoryStoreQuarantinesCorruptJSONReconcilesOrphansAndPreservesCompletedActions() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vokel-history-hardening-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+
+        let historyURL = tmpDir.appendingPathComponent("history.json")
+        let corruptPayload = "{ broken json payload from abrupt kill"
+        try corruptPayload.data(using: .utf8)!.write(to: historyURL)
+
+        let store = HistoryStore(fileURL: historyURL, recordingsDirectory: tmpDir)
+        XCTAssertTrue(store.records.isEmpty)
+        let backupURL = try XCTUnwrap(store.lastQuarantinedBackupURL, "Corrupt history.json must be quarantined before writing")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backupURL.path))
+        XCTAssertEqual(try String(contentsOf: backupURL, encoding: .utf8), corruptPayload)
+
+        // Append two meetings stuck in .generating (one without report, one with existing report + checked action)
+        let orphanNoReport = DictationRecord(
+            kind: .meeting,
+            title: "Orphan No Report",
+            text: "Texte réunion",
+            languageCode: "fr",
+            engineUsed: "TinyASR",
+            audioDurationSeconds: 120,
+            processingSeconds: 0.2,
+            reportStatus: .generating
+        )
+        let completedAction = MeetingAction(task: "Envoyer facture", owner: "Hadrien", dueDate: "vendredi", isCompleted: true)
+        let orphanWithReport = DictationRecord(
+            kind: .meeting,
+            title: "Orphan With Report",
+            text: "Texte réunion 2",
+            languageCode: "fr",
+            engineUsed: "TinyASR",
+            audioDurationSeconds: 180,
+            processingSeconds: 0.2,
+            meetingReport: MeetingReport(
+                executiveSummary: "Ancien résumé.",
+                keyPoints: ["Point 1"],
+                decisions: [],
+                actions: [completedAction]
+            ),
+            reportStatus: .generating
+        )
+        store.append(orphanNoReport)
+        store.append(orphanWithReport)
+        store.reconcileOrphanedGeneratingReports()
+
+        XCTAssertEqual(store.record(for: orphanNoReport.id)?.reportStatus, .failed)
+        XCTAssertEqual(store.record(for: orphanNoReport.id)?.reportError, L10n.tr("error.meeting.interrupted_generation"))
+        XCTAssertEqual(store.record(for: orphanWithReport.id)?.reportStatus, .ready)
+
+        // Regenerate report: checked action checkbox MUST be preserved across regeneration!
+        let regenerated = MeetingReport(
+            executiveSummary: "Nouveau résumé.",
+            keyPoints: ["Point 1"],
+            decisions: [],
+            actions: [
+                MeetingAction(task: "Envoyer facture", owner: "Hadrien", dueDate: "lundi", isCompleted: false),
+                MeetingAction(task: "Envoyer facture", owner: "Alex", dueDate: "mardi", isCompleted: false)
+            ]
+        )
+        store.updateMeetingReport(id: orphanWithReport.id, report: regenerated, status: .ready)
+        let updatedActions = try XCTUnwrap(store.record(for: orphanWithReport.id)?.meetingReport?.actions)
+        XCTAssertEqual(updatedActions.count, 2)
+        XCTAssertEqual(updatedActions[0].isCompleted, true, "Previously completed action for Hadrien must stay checked")
+        XCTAssertEqual(updatedActions[1].isCompleted, false, "Different owner on same task must not inherit completion")
+    }
+
+    func testMeetingSessionJournalRotatingCAFCrashRecoveryAndBoundedFileDecode() async throws {
+        let tmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vokel-journal-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+        try FileManager.default.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+
+        let sessionID = UUID()
+        let manifest = MeetingSessionManifest(
+            sessionID: sessionID,
+            createdAt: Date(),
+            title: "Réunion critique",
+            languageCode: "fr",
+            candidateLanguageCodes: ["fr", "en"],
+            generateReport: true,
+            saveAudio: true
+        )
+        let journal = try MeetingSessionJournal(manifest: manifest, rootDirectory: tmpRoot)
+        journal.rewriteSegments([
+            MeetingSegment(timestamp: 1.5, text: "Bonjour tout le monde.", languageCode: "fr"),
+            MeetingSegment(timestamp: 11.2, text: "Deuxième bloc après rotation.", languageCode: "fr")
+        ])
+        journal.appendMarker(MeetingMarker(timestamp: 5.0, label: "Point budget"))
+        await journal.flush()
+
+        // Stream > 12 s of real French speech with 10-second rotation -> produces audio-0001.caf and audio-0002.caf
+        let fr = try loadFixtureSamples("test_fr")
+        let pause = [Float](repeating: 0, count: 16_000)
+        let longClip = fr + pause + fr + pause + fr + pause + fr // > 12 s
+        let writer = try DiskAudioStreamWriter(sessionDirectory: journal.directory, segmentDurationSeconds: 10)
+        var offset = 0
+        while offset < longClip.count {
+            let end = min(longClip.count, offset + 4000)
+            writer.append(Array(longClip[offset..<end]))
+            offset = end
+        }
+        let frames = await writer.finish()
+        XCTAssertEqual(frames, Int64(longClip.count))
+
+        let discovered = MeetingSessionJournal.discoverOrphanedSessions(rootDirectory: tmpRoot)
+        XCTAssertEqual(discovered.count, 1)
+        let recovered = try XCTUnwrap(discovered.first)
+        XCTAssertEqual(recovered.manifest.sessionID, sessionID)
+        XCTAssertEqual(recovered.segments.count, 2)
+        XCTAssertEqual(recovered.markers.count, 1)
+        XCTAssertGreaterThanOrEqual(recovered.audioSegmentURLs.count, 2, "Expected rotating Int16 CAF segments")
+
+        // Encode segments with deleteSourceOnSuccess = false -> M4A created AND original CAF segments preserved
+        let outDir = tmpRoot.appendingPathComponent("Recordings", isDirectory: true)
+        let m4aName = try AudioStorage.encodeCAFSegmentsToM4A(
+            cafURLs: recovered.audioSegmentURLs,
+            recordID: sessionID,
+            directory: outDir,
+            deleteSourceOnSuccess: false
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: AudioStorage.fileURL(for: m4aName, directory: outDir).path))
+        XCTAssertTrue(recovered.audioSegmentURLs.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+
+        // Verify bounded-RAM CAF file fallback transcription on real speech
+        let engine = TinyASREngine()
+        let decoded = try await engine.transcribeCAFSegments(
+            cafURLs: recovered.audioSegmentURLs,
+            language: .fr,
+            autoFallbackCode: "fr"
+        )
+        XCTAssertTrue(decoded.text.lowercased().contains("bonjour"), "Expected decoded French speech from CAF segments, got: \(decoded.text)")
+        XCTAssertFalse(decoded.segments.isEmpty)
+    }
+
+    func testTinyASRLiveAutoModeIgnoresLeadingSilenceBeforeLockingLanguage() async throws {
+        let silence = [Float](repeating: 0, count: 48_000) // 3.0 s pure leading silence
+        let en = try loadFixtureSamples("test_en")
+        let streamAudio = silence + en
+
+        let engine = TinyASREngine()
+        let initial = try await engine.startLiveSession(language: .auto, autoFallbackCode: "fr", candidateCodes: ["fr", "en"])
+        XCTAssertNil(initial)
+
+        var lockedDuringSilence = false
+        var detectedAfterSpeech: String?
+        let chunkSize = 2560
+        var offset = 0
+        while offset < streamAudio.count {
+            let end = min(streamAudio.count, offset + chunkSize)
+            if let update = try await engine.pushLiveAudio(Array(streamAudio[offset..<end])) {
+                if offset < silence.count {
+                    lockedDuringSilence = true
+                }
+                detectedAfterSpeech = update.resolvedLanguage
+            }
+            offset = end
+        }
+
+        XCTAssertFalse(lockedDuringSilence, "Auto-LID must NOT lock fallback language during pure leading silence")
+        XCTAssertEqual(detectedAfterSpeech, "en", "Auto-LID must detect English once actual speech arrives")
+
+        let finalResult = try await engine.finishLiveSession(
+            allCapturedSamples: [],
+            language: .auto,
+            autoFallbackCode: "fr"
+        )
+        XCTAssertEqual(finalResult.resolvedLanguage, "en")
+        XCTAssertTrue(finalResult.text.lowercased().contains("dictation") || finalResult.text.lowercased().contains("hello"),
+                      "Unexpected text after leading silence: \(finalResult.text)")
+    }
+
+    private actor StressMeetingBackend: MeetingSummarizerBackend {
+        private(set) var maxSynthesizeBatchSize = 0
+        private(set) var synthesizeCallCount = 0
+        private(set) var markersSeenPerExtract: [String] = []
+        private var extractAttempts = 0
+        private var rateLimitInjected = false
+
+        nonisolated func availability(for languageCode: String) -> ContextRefinerAvailability { .available }
+
+        func extractChunk(text: String, markersContext: String, languageCode: String) async throws -> ChunkExtractionResult {
+            extractAttempts += 1
+            if extractAttempts == 3 && !rateLimitInjected {
+                rateLimitInjected = true
+                throw MeetingReportError.rateLimited
+            }
+            if text.contains("SEGMENT_BLOCKED_BY_FILTER") {
+                throw MeetingReportError.safetyFiltered
+            }
+            markersSeenPerExtract.append(markersContext)
+            let owner = (markersSeenPerExtract.count % 2 == 0) ? "Alice" : "Bob"
+            return ChunkExtractionResult(
+                summary: "Résumé bloc \(markersSeenPerExtract.count) couvrant l'avancement.",
+                keyPoints: ["Point \(markersSeenPerExtract.count)"],
+                decisions: markersSeenPerExtract.count == 1 ? ["Lancer le déploiement"] : [],
+                actions: [MeetingAction(task: "Relire la PR", owner: owner, dueDate: nil)]
+            )
+        }
+
+        func synthesizeFinal(
+            title: String?,
+            chunkResults: [ChunkExtractionResult],
+            markersContext: String,
+            languageCode: String
+        ) async throws -> MeetingReport {
+            synthesizeCallCount += 1
+            maxSynthesizeBatchSize = max(maxSynthesizeBatchSize, chunkResults.count)
+            // Preserve distinct (task, owner) pairs across reduction
+            var seen = Set<String>()
+            var uniqueActions: [MeetingAction] = []
+            for act in chunkResults.flatMap(\.actions) {
+                let key = "\(act.task.lowercased())|\((act.owner ?? "").lowercased())"
+                if seen.insert(key).inserted { uniqueActions.append(act) }
+            }
+            return MeetingReport(
+                executiveSummary: "Synthèse (\(chunkResults.count) blocs).",
+                keyPoints: Array(chunkResults.flatMap(\.keyPoints).prefix(6)),
+                decisions: chunkResults.flatMap(\.decisions),
+                actions: uniqueActions
+            )
+        }
+    }
+
+    func testMeetingReportGeneratorMultiLevelReductionWindowedMarkersRetryAndPartialCoverage() async throws {
+        // 40 timed segments (~1 per minute, ~360 chars each <= 450 maxChunkCharacters -> 40 distinct chunks)
+        let segments: [MeetingSegment] = (0..<40).map { idx in
+            let body = idx == 4
+                ? "SEGMENT_BLOCKED_BY_FILTER " + String(repeating: "Contenu sensible. ", count: 18)
+                : "Segment \(idx + 1) : " + String(repeating: "Discussion technique sur le calendrier de livraison Vokel. ", count: 6)
+            return MeetingSegment(timestamp: Double(idx * 60), text: body, languageCode: "fr")
+        }
+        let markers = [
+            MeetingMarker(timestamp: 120, label: "Marker Début"),
+            MeetingMarker(timestamp: 1200, label: "Marker Milieu"),
+            MeetingMarker(timestamp: 2280, label: "Marker Fin")
+        ]
+
+        let backend = StressMeetingBackend()
+        let generator = MeetingReportGenerator(
+            backend: backend,
+            maxChunkCharacters: 450,
+            maxReductionFanIn: 6,
+            maxReductionDigestCharacters: 3200,
+            retryBaseDelayMilliseconds: 5
+        )
+
+        let result = try await generator.generateWithCoverage(
+            title: "Comité 40 minutes",
+            transcript: segments.map(\.text).joined(separator: "\n\n"),
+            segments: segments,
+            markers: markers,
+            languageCode: "fr"
+        ) { _, _ in }
+
+        let maxBatch = await backend.maxSynthesizeBatchSize
+        let synthCalls = await backend.synthesizeCallCount
+        let seenMarkers = await backend.markersSeenPerExtract
+
+        XCTAssertLessThanOrEqual(maxBatch, 6, "Multi-level reduction must keep every synthesizeFinal batch <= 6 blocks (got \(maxBatch))")
+        XCTAssertGreaterThan(synthCalls, 1, "40 blocks must trigger multi-level recursive reduction rounds")
+        XCTAssertTrue(result.coverage.isPartial, "Expected partial coverage when 1 of 40 blocks is safety-filtered")
+        XCTAssertEqual(result.coverage.processedBlocks, 39)
+        XCTAssertEqual(result.coverage.skippedBlocks, 1)
+        XCTAssertEqual(result.coverage.totalBlocks, 40)
+
+        // Windowed markers: opening chunk MUST NOT receive the 38:00 closing marker, and closing chunk MUST receive it.
+        XCTAssertFalse(seenMarkers.first?.contains("Marker Fin") ?? true, "Opening block must not be flooded with closing marker")
+        XCTAssertTrue(seenMarkers.contains { $0.contains("Marker Fin") }, "Closing block must receive closing marker")
+
+        // Action dedup preserves same task assigned to different owners (Alice and Bob)
+        let owners = Set(result.report.actions.compactMap(\.owner))
+        XCTAssertEqual(owners, ["Alice", "Bob"])
+    }
+
+    @MainActor
+    func testRealtimeTranslationCoordinatorCancellationDoesNotClobberNewWorker() async throws {
+        let mock = MockTranslator(latencyMilliseconds: 120)
+        let coordinator = RealtimeTranslationCoordinator(translator: mock, cooldownMilliseconds: 20)
+
+        var staleDelivered: [String] = []
+        var freshDelivered: [String] = []
+        var freshBusy: [Bool] = []
+
+        coordinator.scheduleLiveTranslation(
+            text: "Ancienne dictée",
+            from: "fr",
+            to: "en",
+            immediate: true,
+            onResult: { staleDelivered.append($0) }
+        )
+        try await Task.sleep(for: .milliseconds(25))
+
+        // Cancel worker 1 and immediately start worker 2 while worker 1 unwinds
+        coordinator.reset()
+        coordinator.scheduleLiveTranslation(
+            text: "Nouvelle dictée active",
+            from: "fr",
+            to: "en",
+            immediate: true,
+            onBusyChange: { freshBusy.append($0) },
+            onResult: { freshDelivered.append($0) }
+        )
+
+        try await Task.sleep(for: .milliseconds(250))
+
+        XCTAssertTrue(staleDelivered.isEmpty, "Cancelled worker must not deliver stale translation")
+        XCTAssertEqual(freshDelivered.last, "[fr->en] Nouvelle dictée active")
+        XCTAssertEqual(freshBusy.last, false, "Worker 2 must finish cleanly without its state clobbered by cancelled worker 1")
     }
 }

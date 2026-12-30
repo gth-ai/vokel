@@ -231,10 +231,19 @@ struct MeetingReport: Codable, Equatable, Sendable {
     }
 }
 
+struct MeetingReportCoverage: Codable, Equatable, Sendable {
+    let processedBlocks: Int
+    let totalBlocks: Int
+    let skippedBlocks: Int
+
+    var isPartial: Bool { skippedBlocks > 0 && processedBlocks > 0 }
+}
+
 enum MeetingReportStatus: String, Codable, Equatable, Sendable {
     case none
     case generating
     case ready
+    case partial
     case failed
 }
 
@@ -246,7 +255,7 @@ struct DictationRecord: Codable, Identifiable, Equatable {
     var text: String
     let languageCode: String
     let engineUsed: String
-    let audioDurationSeconds: Double
+    var audioDurationSeconds: Double
     let processingSeconds: Double
     var translatedText: String?
     var targetLanguageCode: String?
@@ -256,6 +265,7 @@ struct DictationRecord: Codable, Identifiable, Equatable {
     var meetingReport: MeetingReport?
     var reportStatus: MeetingReportStatus?
     var reportError: String?
+    var reportCoverage: MeetingReportCoverage?
 
     init(
         id: UUID = UUID(),
@@ -274,7 +284,8 @@ struct DictationRecord: Codable, Identifiable, Equatable {
         segments: [MeetingSegment]? = nil,
         meetingReport: MeetingReport? = nil,
         reportStatus: MeetingReportStatus? = nil,
-        reportError: String? = nil
+        reportError: String? = nil,
+        reportCoverage: MeetingReportCoverage? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -293,13 +304,14 @@ struct DictationRecord: Codable, Identifiable, Equatable {
         self.meetingReport = meetingReport
         self.reportStatus = reportStatus
         self.reportError = reportError
+        self.reportCoverage = reportCoverage
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, createdAt, kind, title, text, languageCode, engineUsed
         case audioDurationSeconds, processingSeconds
         case translatedText, targetLanguageCode, audioFilename
-        case markers, segments, meetingReport, reportStatus, reportError
+        case markers, segments, meetingReport, reportStatus, reportError, reportCoverage
     }
 
     init(from decoder: Decoder) throws {
@@ -321,6 +333,7 @@ struct DictationRecord: Codable, Identifiable, Equatable {
         self.meetingReport = try c.decodeIfPresent(MeetingReport.self, forKey: .meetingReport)
         self.reportStatus = try c.decodeIfPresent(MeetingReportStatus.self, forKey: .reportStatus)
         self.reportError = try c.decodeIfPresent(String.self, forKey: .reportError)
+        self.reportCoverage = try c.decodeIfPresent(MeetingReportCoverage.self, forKey: .reportCoverage)
     }
 
     var displayTitle: String {
@@ -372,6 +385,9 @@ enum DurationFormatter {
 @Observable
 final class HistoryStore {
     private(set) var records: [DictationRecord] = []
+    private(set) var lastQuarantinedBackupURL: URL?
+    private(set) var lastPersistenceError: String?
+    private var persistBlockedDueToReadFailure = false
     private let fileURL: URL
     private let recordingsDirectory: URL
     private let maxDictationCount = 200
@@ -397,17 +413,74 @@ final class HistoryStore {
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: fileURL),
-              let decoded = try? JSONDecoder().decode([DictationRecord].self, from: data) else {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: fileURL.path) else {
             records = []
+            persistBlockedDueToReadFailure = false
             return
         }
-        records = decoded
+        do {
+            let data = try Data(contentsOf: fileURL)
+            if data.isEmpty {
+                records = []
+                persistBlockedDueToReadFailure = false
+                return
+            }
+            records = try JSONDecoder().decode([DictationRecord].self, from: data)
+            persistBlockedDueToReadFailure = false
+        } catch {
+            // Never silently overwrite an unreadable or corrupt history.json with an empty array.
+            let stamp = Int(Date().timeIntervalSince1970)
+            let quarantineURL = fileURL.deletingLastPathComponent()
+                .appendingPathComponent("history.corrupt.\(stamp).json")
+            do {
+                if fm.fileExists(atPath: quarantineURL.path) {
+                    try fm.removeItem(at: quarantineURL)
+                }
+                try fm.moveItem(at: fileURL, to: quarantineURL)
+                lastQuarantinedBackupURL = quarantineURL
+                persistBlockedDueToReadFailure = false
+            } catch {
+                // If we couldn't safely quarantine the original file, refuse destructive overwrites.
+                persistBlockedDueToReadFailure = true
+            }
+            lastPersistenceError = error.localizedDescription
+            records = []
+        }
     }
 
-    private func persist() {
-        guard let data = try? JSONEncoder().encode(records) else { return }
-        try? data.write(to: fileURL, options: .atomic)
+    @discardableResult
+    private func persist() -> Bool {
+        guard !persistBlockedDueToReadFailure else { return false }
+        do {
+            let data = try JSONEncoder().encode(records)
+            try data.write(to: fileURL, options: .atomic)
+            lastPersistenceError = nil
+            return true
+        } catch {
+            lastPersistenceError = error.localizedDescription
+            return false
+        }
+    }
+
+    /// Reconciles any meeting left stuck in `.generating` after an unexpected app termination.
+    func reconcileOrphanedGeneratingReports() {
+        var changed = false
+        for idx in records.indices {
+            if records[idx].reportStatus == .generating {
+                if records[idx].meetingReport != nil {
+                    records[idx].reportStatus = (records[idx].reportCoverage?.isPartial == true) ? .partial : .ready
+                    records[idx].reportError = nil
+                } else {
+                    records[idx].reportStatus = .failed
+                    records[idx].reportError = L10n.tr("error.meeting.interrupted_generation")
+                }
+                changed = true
+            }
+        }
+        if changed {
+            persist()
+        }
     }
 
     func record(for id: UUID) -> DictationRecord? {
@@ -440,19 +513,39 @@ final class HistoryStore {
         text: String,
         translatedText: String? = nil,
         targetLanguageCode: String? = nil,
-        audioFilename: String? = nil
+        clearTranslation: Bool = false,
+        audioFilename: String? = nil,
+        audioDurationSeconds: Double? = nil,
+        segments: [MeetingSegment]? = nil
     ) {
         guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
         records[idx].text = text
-        if translatedText != nil {
-            records[idx].translatedText = translatedText
+        if clearTranslation {
+            records[idx].translatedText = nil
+            records[idx].targetLanguageCode = nil
+        } else {
+            if let translatedText {
+                records[idx].translatedText = translatedText
+            }
+            if let targetLanguageCode {
+                records[idx].targetLanguageCode = targetLanguageCode
+            }
         }
-        if targetLanguageCode != nil {
-            records[idx].targetLanguageCode = targetLanguageCode
-        }
-        if audioFilename != nil {
+        if let audioFilename {
             records[idx].audioFilename = audioFilename
         }
+        if let audioDurationSeconds {
+            records[idx].audioDurationSeconds = audioDurationSeconds
+        }
+        if let segments {
+            records[idx].segments = segments
+        }
+        persist()
+    }
+
+    func updateAudioFilename(id: UUID, filename: String?) {
+        guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
+        records[idx].audioFilename = filename
         persist()
     }
 
@@ -467,14 +560,34 @@ final class HistoryStore {
         id: UUID,
         report: MeetingReport?,
         status: MeetingReportStatus,
-        error: String? = nil
+        error: String? = nil,
+        coverage: MeetingReportCoverage? = nil
     ) {
         guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
-        if let report {
-            records[idx].meetingReport = report
+        if var newReport = report {
+            // Preserve previously completed action checkboxes across report regenerations.
+            if let oldActions = records[idx].meetingReport?.actions, !oldActions.isEmpty {
+                let completedKeys = Set(
+                    oldActions.filter(\.isCompleted).map {
+                        "\($0.task.lowercased())|\(($0.owner ?? "").lowercased())"
+                    }
+                )
+                for aIdx in newReport.actions.indices {
+                    let key = "\(newReport.actions[aIdx].task.lowercased())|\((newReport.actions[aIdx].owner ?? "").lowercased())"
+                    if completedKeys.contains(key) {
+                        newReport.actions[aIdx].isCompleted = true
+                    }
+                }
+            }
+            records[idx].meetingReport = newReport
         }
         records[idx].reportStatus = status
         records[idx].reportError = error
+        if let coverage {
+            records[idx].reportCoverage = coverage
+        } else if status == .generating {
+            records[idx].reportCoverage = nil
+        }
         persist()
     }
 

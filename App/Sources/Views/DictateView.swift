@@ -142,7 +142,9 @@ struct DictateView: View {
                 controller.liveStreamingEnabled ? L10n.tr("dictate.status.live") : L10n.tr("dictate.status.listening"),
                 DesignTokens.Colors.recordingText
             )
-        case .transcribing:
+        case .starting:
+            return ("mic.fill", L10n.tr("dictate.status.listening"), DesignTokens.Colors.accent)
+        case .stopping, .transcribing:
             return ("sparkles", L10n.tr("dictate.status.refining"), DesignTokens.Colors.accentTeal)
         case .loadingModel:
             return ("arrow.down.circle", L10n.tr("dictate.status.loading"), DesignTokens.Colors.inkSecondary)
@@ -872,7 +874,7 @@ struct DictateView: View {
         switch controller.phase {
         case .recording:
             return DesignTokens.Colors.recording
-        case .loadingModel, .transcribing:
+        case .starting, .stopping, .loadingModel, .transcribing:
             return DesignTokens.Colors.inkSecondary
         case .idle, .error:
             return DesignTokens.Colors.accent
@@ -883,7 +885,7 @@ struct DictateView: View {
         switch controller.phase {
         case .recording:
             return DesignTokens.Colors.recordingOnSolid
-        case .loadingModel, .transcribing:
+        case .starting, .stopping, .loadingModel, .transcribing:
             return DesignTokens.Colors.recordingOnSolid
         case .idle, .error:
             return DesignTokens.Colors.accentOnSolid
@@ -893,7 +895,8 @@ struct DictateView: View {
     private var primaryButtonAccessibilityLabel: String {
         switch controller.phase {
         case .recording: return L10n.tr("dictate.a11y.stop_dictation")
-        case .transcribing: return L10n.tr("dictate.a11y.transcribing")
+        case .starting: return L10n.tr("dictate.status.listening")
+        case .stopping, .transcribing: return L10n.tr("dictate.a11y.transcribing")
         case .loadingModel: return L10n.tr("dictate.a11y.loading_model")
         case .idle, .error: return L10n.tr("dictate.a11y.start_dictation")
         }
@@ -902,7 +905,8 @@ struct DictateView: View {
     private var primaryButtonCaption: String {
         switch controller.phase {
         case .recording: return L10n.tr("dictate.caption.recording")
-        case .transcribing: return L10n.tr("dictate.caption.transcribing")
+        case .starting: return L10n.tr("dictate.live.listening_placeholder")
+        case .stopping, .transcribing: return L10n.tr("dictate.caption.transcribing")
         case .loadingModel(let name): return L10n.tr("dictate.caption.loading", name)
         case .idle, .error:
             return hasTranscript && controller.continuationEnabled

@@ -5261,6 +5261,88 @@
         }
       }
     },
+    "error.meeting.interrupted_generation": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Protokollerstellung wurde beim Schließen von Vokel unterbrochen. Unten tippen, um es lokal neu zu erstellen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Minutes generation was interrupted when Vokel closed. Tap below to regenerate locally."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La generación del acta se interrumpió al cerrarse Vokel. Toca abajo para regenerarla localmente."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La génération du compte rendu a été interrompue à la fermeture de Vokel. Touchez ci-dessous pour le régénérer localement."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La generazione del verbale è stata interrotta alla chiusura di Vokel. Tocca qui sotto per rigenerarlo localmente."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A geração da ata foi interrompida quando o Vokel foi fechado. Toque abaixo para regenerar localmente."
+          }
+        }
+      }
+    },
+    "error.meeting.rate_limited": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Intelligence ist auf diesem Gerät vorübergehend ausgelastet. Bitte gleich erneut versuchen; Transkript und Audio bleiben gespeichert."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Intelligence is temporarily busy on this device. Please retry in a moment; your transcript and audio remain saved."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Intelligence está temporalmente ocupado en este dispositivo. Inténtalo de nuevo en un momento; la transcripción y el audio siguen guardados."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Intelligence est temporairement sollicité sur cet appareil. Réessayez dans un instant ; la transcription et l'audio restent enregistrés."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Intelligence è temporaneamente occupato su questo dispositivo. Riprova tra un momento; trascrizione e audio restano salvati."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A Apple Intelligence está temporariamente ocupada neste dispositivo. Tente novamente em instantes; a transcrição e o áudio continuam salvos."
+          }
+        }
+      }
+    },
     "error.meeting.safety_filtered": {
       "extractionState": "stale",
       "localizations": {
@@ -6901,6 +6983,47 @@
         }
       }
     },
+    "history.meta.report_partial": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teilprotokoll"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Partial minutes"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Acta parcial"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CR partiel"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verbale parziale"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ata parcial"
+          }
+        }
+      }
+    },
     "history.meta.report_ready": {
       "extractionState": "stale",
       "localizations": {
@@ -7844,6 +7967,47 @@
         }
       }
     },
+    "meeting.active.audio_reconnecting": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audioeingang geändert. Mikrofon wird automatisch neu verbunden…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audio input changed. Reconnecting microphone automatically…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entrada de audio cambiada. Reconectando el micrófono automáticamente…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entrée audio modifiée. Reconnexion automatique du micro…"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ingresso audio cambiato. Riconnessione automatica del microfono…"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entrada de áudio alterada. Reconectando o microfone automaticamente…"
+          }
+        }
+      }
+    },
     "meeting.active.back_to_live": {
       "extractionState": "stale",
       "localizations": {
@@ -7881,6 +8045,47 @@
           "stringUnit": {
             "state": "translated",
             "value": "Voltar ao vivo"
+          }
+        }
+      }
+    },
+    "meeting.active.capture_warning": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audiohinweis: %@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audio notice: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aviso de audio: %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alerte audio : %@"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avviso audio: %@"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aviso de áudio: %@"
           }
         }
       }
@@ -8823,6 +9028,47 @@
           "stringUnit": {
             "state": "translated",
             "value": "Gravando"
+          }
+        }
+      }
+    },
+    "meeting.phase.starting": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Startet"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Starting"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Iniciando"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Démarrage"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avvio"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Iniciando"
           }
         }
       }
@@ -10132,6 +10378,47 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ver transcrição"
+          }
+        }
+      }
+    },
+    "report.partial.banner": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teilprotokoll: %lld von %lld Blöcken lokal ausgewertet. Ein oder mehrere Abschnitte wurden vom Sicherheitsfilter von Apple Intelligence übersprungen; das vollständige Transkript bleibt erhalten."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Partial minutes: %lld of %lld blocks analyzed on device. One or more excerpts were skipped by Apple Intelligence's safety filter; the full transcript remains intact."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Acta parcial: %lld de %lld bloques analizados en el dispositivo. Uno o más fragmentos fueron omitidos por el filtro de seguridad de Apple Intelligence; la transcripción completa permanece intacta."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compte rendu partiel : %lld blocs sur %lld analysés localement. Un ou plusieurs extraits ont été ignorés par le filtre de sécurité d'Apple Intelligence ; la transcription complète reste intacte."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verbale parziale: %lld di %lld blocchi analizzati sul dispositivo. Uno o più estratti sono stati ignorati dal filtro di sicurezza di Apple Intelligence; la trascrizione completa resta intatta."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ata parcial: %lld de %lld blocos analisados no dispositivo. Um ou mais trechos foram ignorados pelo filtro de segurança da Apple Intelligence; a transcrição completa permanece intacta."
           }
         }
       }
