@@ -4,6 +4,38 @@
 
 100% local processing. No accounts, no cloud servers, and no audio ever leaves your device.
 
+## Screenshots
+
+### iPhone (Dark Ink default & Light Cream theme)
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/iphone-dictate-dark.png" alt="Vokel iPhone Dictate screen in Dark Ink theme" width="210" /><br />
+      <sub><strong>Dictate (Dark Ink)</strong></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/iphone-meeting-minutes-dark.png" alt="Vokel iPhone on-device Meeting Minutes in Dark Ink theme" width="210" /><br />
+      <sub><strong>Meeting Minutes</strong></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/iphone-history-dark.png" alt="Vokel iPhone History screen with meetings and bilingual dictations" width="210" /><br />
+      <sub><strong>History</strong></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/iphone-dictate-light.png" alt="Vokel iPhone Dictate screen in Light Cream theme" width="210" /><br />
+      <sub><strong>Light Cream Theme</strong></sub>
+    </td>
+  </tr>
+</table>
+
+### iPad Pro (`NavigationSplitView`)
+
+<p align="center">
+  <img src="docs/screenshots/ipad-meeting-dark.png" alt="Vokel on iPad Pro with NavigationSplitView history sidebar and full on-device meeting minutes" width="760" /><br />
+  <sub><strong>iPad Pro:</strong> History sidebar paired with full local meeting minutes (Executive Summary, Key Points, Decisions, interactive Action Items, timestamped Markers, and built-in audio player).</sub>
+</p>
+
 ## Highlights
 
 - **Acadie Intelligent design language**: Dark Ink (`#0A0F14`) default signature surface with optional Light Cream (`#E8E4DB`), disciplined Amber (`#D4A853`) and Teal (`#3B82C4`) two-pole accents, and tabular monospaced metrics.

@@ -69,7 +69,8 @@ final class VokelUITests: XCTestCase {
         capture("03_historique")
 
         // 4. Open seeded meeting record and inspect RecordDetailView
-        let seededMeeting = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Comité produit'")).firstMatch
+        let meetingQuery = ProcessInfo.processInfo.environment["VOKEL_MEETING_QUERY"] ?? "Comité produit"
+        let seededMeeting = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", meetingQuery)).firstMatch
         if seededMeeting.waitForExistence(timeout: 2) {
             seededMeeting.tap()
             let summaryHeading = app.staticTexts["vokel.detail.summaryHeading"]
@@ -89,7 +90,7 @@ final class VokelUITests: XCTestCase {
 
             // Navigate back on compact iPhone if a Back button exists
             let backBtn = app.navigationBars.buttons.element(boundBy: 0)
-            if backBtn.exists && backBtn.isHittable && !app.staticTexts["Comité produit"].exists {
+            if backBtn.exists && backBtn.isHittable && !app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", meetingQuery)).firstMatch.exists {
                 backBtn.tap()
             }
         }
