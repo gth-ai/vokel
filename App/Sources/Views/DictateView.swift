@@ -17,6 +17,7 @@ struct DictateView: View {
     let onOpenMeetingSetup: () -> Void
     let onOpenActiveRecordDetail: (UUID) -> Void
 
+    private let keyboardServer = KeyboardSessionServer.shared
     @FocusState private var editorFocused: Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -288,7 +289,43 @@ struct DictateView: View {
 
     @ViewBuilder
     private var statusOrErrorBanner: some View {
-        if case .error(let message) = controller.phase {
+        if keyboardServer.isArmed {
+            let mins = max(0, keyboardServer.remainingStandbySeconds) / 60
+            let secs = max(0, keyboardServer.remainingStandbySeconds) % 60
+            let clock = String(format: "%d:%02d", mins, secs)
+            AdaptiveRow(spacing: DesignTokens.Spacing.sm) {
+                HStack(alignment: .top, spacing: DesignTokens.Spacing.sm) {
+                    Image(systemName: "keyboard.badge.ellipsis")
+                        .foregroundStyle(DesignTokens.Colors.accentTeal)
+                    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+                        Text(L10n.tr("keyboard.banner.title", clock))
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(DesignTokens.Colors.inkPrimary)
+                        Text(L10n.tr("keyboard.banner.subtitle"))
+                            .font(.caption)
+                            .foregroundStyle(DesignTokens.Colors.inkSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 0)
+                Button(L10n.tr("keyboard.banner.stop")) {
+                    Task { await keyboardServer.disarmSession() }
+                }
+                .font(.footnote.weight(.semibold))
+                .buttonStyle(.bordered)
+                .frame(minHeight: DesignTokens.Target.touch)
+            }
+            .padding(DesignTokens.Spacing.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                DesignTokens.Colors.accentTeal.opacity(DesignTokens.Opacity.subtleFill),
+                in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+                    .stroke(DesignTokens.Colors.accentTeal.opacity(DesignTokens.Opacity.borderAccent), lineWidth: 1)
+            )
+        } else if case .error(let message) = controller.phase {
             VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
                 HStack(alignment: .top, spacing: DesignTokens.Spacing.sm) {
                     Image(systemName: "exclamationmark.triangle.fill")

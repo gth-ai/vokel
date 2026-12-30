@@ -7270,6 +7270,252 @@
         }
       }
     },
+    "keyboard.banner.armed_toast": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel-Tastatur 5 Min. aktiv. Kehre in deine App zurück, um direkt zu diktieren."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel Keyboard active for 5 min. Return to your app to dictate directly."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teclado Vokel activo durante 5 min. Vuelve a tu app para dictar directamente."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clavier Vokel actif pendant 5 min. Revenez dans votre app pour dicter directement."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tastiera Vokel attiva per 5 min. Torna nella tua app per dettare direttamente."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teclado Vokel ativo por 5 min. Volte ao seu app para ditar diretamente."
+          }
+        }
+      }
+    },
+    "keyboard.banner.setup_toast": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aktiviere Vokel und Vollen Zugriff erlauben unter iOS-Einstellungen > Allgemein > Tastatur > Tastaturen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable Vokel and Allow Full Access in iOS Settings > General > Keyboard > Keyboards."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activa Vokel y Permitir acceso completo en Ajustes > General > Teclado > Teclados."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activez Vokel et Autoriser l'accès complet dans Réglages iOS > Général > Clavier > Claviers."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attiva Vokel e Consenti accesso completo in Impostazioni > Generali > Tastiera > Tastiere."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ative o Vokel e Permitir Acesso Total em Ajustes > Geral > Teclado > Teclados."
+          }
+        }
+      }
+    },
+    "keyboard.banner.stop": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Beenden"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detener"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couper"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disattiva"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parar"
+          }
+        }
+      }
+    },
+    "keyboard.banner.subtitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tippe oben links auf Zurück, um in deine App zurückzukehren und in jedes Feld zu diktieren."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap the top-left return pill to go back to your app and dictate directly into any field."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toca el botón de retorno arriba a la izquierda para volver a tu app y dictar en cualquier campo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Touchez la pastille retour en haut à gauche pour revenir dans votre app et dicter dans n'importe quel champ."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tocca il pulsante indietro in alto a sinistra per tornare nella tua app e dettare in qualsiasi campo."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toque no botão voltar no canto superior esquerdo para retornar ao seu app e ditar em qualquer campo."
+          }
+        }
+      }
+    },
+    "keyboard.banner.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel-Tastatur aktiv (%@)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel Keyboard active (%@)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teclado Vokel activo (%@)"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clavier Vokel actif (%@)"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tastiera Vokel attiva (%@)"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teclado Vokel ativo (%@)"
+          }
+        }
+      }
+    },
+    "keyboard.error.meeting_active": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Beende das aktive Meeting, bevor du die Tastaturdiktierfunktion nutzt."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finish the active meeting before using keyboard dictation."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Termina la reunión activa antes de usar el dictado por teclado."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminez la réunion en cours avant d'utiliser la dictée clavier."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Termina la riunione attiva prima di usare la dettatura da tastiera."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Encerre a reunião ativa antes de usar o ditado pelo teclado."
+          }
+        }
+      }
+    },
     "lang.auto": {
       "extractionState": "stale",
       "localizations": {
@@ -11813,6 +12059,211 @@
           "stringUnit": {
             "state": "translated",
             "value": "Atalhos da Siri e iPad"
+          }
+        }
+      }
+    },
+    "settings.keyboard.arm": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tastatur aktivieren (5 Min.)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activate keyboard (5 min)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activar teclado (5 min)"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activer le clavier (5 min)"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attiva tastiera (5 min)"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ativar teclado (5 min)"
+          }
+        }
+      }
+    },
+    "settings.keyboard.body": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diktiere offline in jeder App (Nachrichten, WhatsApp, Notizen, Claude, X). Aktiviere Vokel unter iOS-Einstellungen > Allgemein > Tastatur > Tastaturen und Vollen Zugriff erlauben (nur für die lokale Brücke zu TinyASR auf dem Gerät, keine Cloud)."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dictate offline into any app (Messages, WhatsApp, Notes, Claude, X). Enable Vokel under iOS Settings > General > Keyboard > Keyboards and turn on Allow Full Access (used strictly for local on-device loopback to TinyASR, zero cloud)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dicta sin conexión en cualquier app (Mensajes, WhatsApp, Notas, Claude, X). Activa Vokel en Ajustes > General > Teclado > Teclados y activa Permitir acceso completo (solo puente local en el dispositivo hacia TinyASR, cero nube)."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dictez hors ligne dans n'importe quelle app (Messages, WhatsApp, Notes, Claude, X). Activez Vokel dans Réglages iOS > Général > Clavier > Claviers puis Autoriser l'accès complet (utilisé uniquement pour le pont local sur l'appareil vers TinyASR, zéro cloud)."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detta offline in qualsiasi app (Messaggi, WhatsApp, Note, Claude, X). Attiva Vokel in Impostazioni > Generali > Tastiera > Tastiere e Consenti accesso completo (solo ponte locale sul dispositivo verso TinyASR, zero cloud)."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dite offline em qualquer app (Mensagens, WhatsApp, Notas, Claude, X). Ative o Vokel em Ajustes > Geral > Teclado > Teclados e Permitir Acesso Total (usado apenas para a ponte local no dispositivo para o TinyASR, zero nuvem)."
+          }
+        }
+      }
+    },
+    "settings.keyboard.disarm": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tastatursitzung beenden"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop keyboard session"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detener sesión de teclado"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couper la session clavier"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disattiva sessione tastiera"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Encerrar sessão do teclado"
+          }
+        }
+      }
+    },
+    "settings.keyboard.open_settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS-Einstellungen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS Settings"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ajustes iOS"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Réglages iOS"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impostazioni iOS"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ajustes iOS"
+          }
+        }
+      }
+    },
+    "settings.keyboard.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel-Tastatur (in jeder App diktieren)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vokel Keyboard (type in any app)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teclado Vokel (dictar en cualquier app)"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clavier Vokel (dicter dans toute app)"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tastiera Vokel (dettare in ogni app)"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teclado Vokel (ditar em qualquer app)"
           }
         }
       }

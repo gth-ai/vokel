@@ -12,7 +12,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG_FILE="${VOKEL_RENEW_CONFIG:-$HOME/.config/vokel/renew.env}"
-BUNDLE_IDS=("ca.gth.vokel" "ca.gth.vokel.controls")
+BUNDLE_IDS=("ca.gth.vokel" "ca.gth.vokel.controls" "ca.gth.vokel.keyboard")
 MIN_DAYS_REMAINING="${MIN_DAYS_REMAINING:-3}"
 FORCE=0
 DRY_RUN=0

@@ -1357,4 +1357,84 @@ final class VokelCoreTests: XCTestCase {
         XCTAssertFalse(readout.isSpeaking)
         XCTAssertNil(readout.activeSourceID)
     }
+
+    // MARK: - VokelKeyboard Bridge, Cursor Formatter & Loopback Auth
+
+    func testKeyboardTextFormatterHandlesCursorSpacingCapitalizationAndElisions() {
+        XCTAssertEqual(KeyboardTextFormatter.formatForInsertion(beforeCursor: nil, text: "bonjour tout le monde"), "Bonjour tout le monde")
+        XCTAssertEqual(KeyboardTextFormatter.formatForInsertion(beforeCursor: "", text: "hello world"), "Hello world")
+        XCTAssertEqual(KeyboardTextFormatter.formatForInsertion(beforeCursor: "Première ligne.\n", text: "deuxième ligne"), "Deuxième ligne")
+        XCTAssertEqual(KeyboardTextFormatter.formatForInsertion(beforeCursor: "Première ligne.\n   ", text: "suite"), "Suite")
+        XCTAssertEqual(KeyboardTextFormatter.formatForInsertion(beforeCursor: "Bonjour.", text: "comment ça va ?"), " Comment ça va ?")
+        XCTAssertEqual(KeyboardTextFormatter.formatForInsertion(beforeCursor: "Bonjour ", text: "Parce que c'est prêt"), "parce que c'est prêt")
+        XCTAssertEqual(KeyboardTextFormatter.formatForInsertion(beforeCursor: "Je prépare la démo", text: "Parce que tout marche"), " parce que tout marche")
+        XCTAssertEqual(KeyboardTextFormatter.formatForInsertion(beforeCursor: "J'", text: "arrive dans deux minutes"), "arrive dans deux minutes")
+        XCTAssertEqual(KeyboardTextFormatter.formatForInsertion(beforeCursor: "l’", text: "application est prête"), "application est prête")
+        XCTAssertEqual(KeyboardTextFormatter.formatForInsertion(beforeCursor: "Texte", text: "   "), "")
+
+        XCTAssertTrue(KeyboardBridgeAuth.matches(expected: "abc123", provided: "abc123"))
+        XCTAssertFalse(KeyboardBridgeAuth.matches(expected: "abc123", provided: "abc124"))
+        XCTAssertFalse(KeyboardBridgeAuth.matches(expected: "abc123", provided: "abc12"))
+        XCTAssertFalse(KeyboardBridgeAuth.matches(expected: "abc123", provided: nil))
+        XCTAssertFalse(KeyboardBridgeAuth.matches(expected: "", provided: ""))
+    }
+
+    @MainActor
+    func testKeyboardSessionServerLoopbackEnforcesAuthAndServesStateAndConfig() async throws {
+        let server = KeyboardSessionServer()
+        let armed = await server.armSession(startAudioStandby: false)
+        XCTAssertTrue(armed)
+        defer { Task { await server.disarmSession() } }
+
+        let port = server.currentPort
+        let token = server.currentAuthToken
+        XCTAssertGreaterThan(port, 0)
+        XCTAssertEqual(token.count, 64)
+
+        let stateURL = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/state"))
+        let configURL = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/config"))
+
+        // 1. Missing token -> 401 Unauthorized
+        let (_, unauthResp) = try await URLSession.shared.data(from: stateURL)
+        XCTAssertEqual((unauthResp as? HTTPURLResponse)?.statusCode, 401)
+
+        // 2. Wrong token -> 401 Unauthorized
+        var badReq = URLRequest(url: stateURL)
+        badReq.setValue("wrong-token", forHTTPHeaderField: "X-Vokel-Token")
+        let (_, badResp) = try await URLSession.shared.data(for: badReq)
+        XCTAssertEqual((badResp as? HTTPURLResponse)?.statusCode, 401)
+
+        // 3. Valid token GET /state -> 200 OK & armed
+        var okReq = URLRequest(url: stateURL)
+        okReq.setValue(token, forHTTPHeaderField: "X-Vokel-Token")
+        let (okData, okResp) = try await URLSession.shared.data(for: okReq)
+        XCTAssertEqual((okResp as? HTTPURLResponse)?.statusCode, 200)
+        let state = try JSONDecoder().decode(KeyboardBridgeState.self, from: okData)
+        XCTAssertEqual(state.status, .armed)
+        XCTAssertGreaterThan(state.remainingStandbySeconds, 0)
+
+        // 4. Valid token POST /config -> updates language & translation target
+        let prevLang = DictationController.shared.selectedLanguage
+        let prevTarget = DictationController.shared.translationTarget
+        defer {
+            DictationController.shared.selectedLanguage = prevLang
+            DictationController.shared.translationTarget = prevTarget
+        }
+
+        var cfgReq = URLRequest(url: configURL)
+        cfgReq.httpMethod = "POST"
+        cfgReq.setValue(token, forHTTPHeaderField: "X-Vokel-Token")
+        cfgReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        cfgReq.httpBody = try JSONEncoder().encode(KeyboardConfigRequest(languageCode: "es", translationTargetCode: "en"))
+        let (cfgData, cfgResp) = try await URLSession.shared.data(for: cfgReq)
+        XCTAssertEqual((cfgResp as? HTTPURLResponse)?.statusCode, 200)
+        let updated = try JSONDecoder().decode(KeyboardBridgeState.self, from: cfgData)
+        XCTAssertEqual(updated.languageCode, "es")
+        XCTAssertEqual(updated.translationTargetCode, "en")
+
+        // 5. Disarm cleanly shuts down listener
+        await server.disarmSession()
+        XCTAssertFalse(server.isArmed)
+        XCTAssertEqual(server.currentPort, 0)
+    }
 }

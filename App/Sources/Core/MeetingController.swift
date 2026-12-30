@@ -325,6 +325,9 @@ final class MeetingController {
         }
         dictation.playback.stop()
         dictation.speechReadout.stop()
+        if KeyboardSessionServer.shared.isArmed {
+            await KeyboardSessionServer.shared.disarmSession()
+        }
 
         let granted = await AudioRecorder.ensureMicrophonePermission()
         guard granted else {

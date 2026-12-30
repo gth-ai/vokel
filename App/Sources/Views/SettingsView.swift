@@ -4,6 +4,7 @@ import UIKit
 
 struct SettingsView: View {
     @Bindable var controller: DictationController
+    private let keyboardServer = KeyboardSessionServer.shared
     @State private var confirmClearAudio = false
 
     private var activeInterfaceLanguageName: String {
@@ -135,6 +136,50 @@ struct SettingsView: View {
 
                     ShortcutsLink()
                         .frame(maxWidth: .infinity, alignment: .leading)
+
+                    VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+                        Label(L10n.tr("settings.keyboard.title"), systemImage: "keyboard")
+                            .font(.headline)
+                        Text(L10n.tr("settings.keyboard.body"))
+                            .font(.footnote)
+                            .foregroundStyle(DesignTokens.Colors.inkSecondary)
+
+                        AdaptiveRow(spacing: DesignTokens.Spacing.sm) {
+                            Button {
+                                Task {
+                                    if keyboardServer.isArmed {
+                                        await keyboardServer.disarmSession()
+                                    } else {
+                                        _ = await keyboardServer.armSession()
+                                    }
+                                }
+                            } label: {
+                                Label(
+                                    keyboardServer.isArmed
+                                        ? L10n.tr("settings.keyboard.disarm")
+                                        : L10n.tr("settings.keyboard.arm"),
+                                    systemImage: keyboardServer.isArmed ? "power" : "mic.fill"
+                                )
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(keyboardServer.isArmed ? DesignTokens.Colors.inkPrimary : DesignTokens.Colors.accentOnSolid)
+                                .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.touch)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(keyboardServer.isArmed ? DesignTokens.Colors.surfaceSecondary : DesignTokens.Colors.accent)
+
+                            if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                                Button {
+                                    UIApplication.shared.open(settingsURL)
+                                } label: {
+                                    Label(L10n.tr("settings.keyboard.open_settings"), systemImage: "gear")
+                                        .font(.footnote.weight(.semibold))
+                                        .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.touch)
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                    }
+                    .padding(.vertical, DesignTokens.Spacing.xs)
                 } header: {
                     Text(L10n.tr("settings.section.shortcuts"))
                 }

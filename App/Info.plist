@@ -68,5 +68,7 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>VokelKeychainAccessGroup</key>
+	<string>$(AppIdentifierPrefix)ca.gth.vokel.shared</string>
 </dict>
 </plist>

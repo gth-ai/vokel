@@ -57,6 +57,7 @@ targets:
           UIColorName: LaunchBackground
         UIBackgroundModes:
           - audio
+        VokelKeychainAccessGroup: "$(AppIdentifierPrefix)ca.gth.vokel.shared"
         UIRequiredDeviceCapabilities:
           - arm64
         UISupportedInterfaceOrientations:
@@ -76,14 +77,18 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         SWIFT_OBJC_BRIDGING_HEADER: App/Sources/Core/Vokel-Bridging-Header.h
         INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/Vokel.entitlements
         GENERATE_INFOPLIST_FILE: NO
         SUPPORTS_MACCATALYST: NO
     dependencies:
       - target: VokelControls
         embed: true
+      - target: VokelKeyboard
+        embed: true
       - framework: Frameworks/TinyASR.xcframework
         embed: false
       - sdk: AVFoundation.framework
+      - sdk: Network.framework
       - sdk: Speech.framework
       - sdk: Translation.framework
       - sdk: FoundationModels.framework
@@ -119,6 +124,51 @@ targets:
       - sdk: WidgetKit.framework
       - sdk: SwiftUI.framework
       - sdk: AppIntents.framework
+
+  VokelKeyboard:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Keyboard/KeyboardClient.swift
+      - path: Keyboard/KeyboardView.swift
+      - path: Keyboard/KeyboardViewController.swift
+      - path: Keyboard/Resources
+      - path: App/Sources/Shared/KeyboardSharedBridge.swift
+      - path: App/Sources/Core/Continuation.swift
+      - path: App/Sources/Design/DesignTokens.swift
+    info:
+      path: Keyboard/Info.plist
+      properties:
+        CFBundleDevelopmentRegion: en
+        CFBundleDisplayName: Vokel
+        CFBundleShortVersionString: "1.0.0"
+        CFBundleVersion: "1"
+        VokelKeychainAccessGroup: "$(AppIdentifierPrefix)ca.gth.vokel.shared"
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.keyboard-service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).KeyboardViewController
+          NSExtensionAttributes:
+            IsASCIICapable: true
+            PrefersRightToLeft: false
+            PrimaryLanguage: mul
+            RequestsOpenAccess: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ca.gth.vokel.keyboard
+        PRODUCT_NAME: VokelKeyboard
+        INFOPLIST_FILE: Keyboard/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Keyboard/VokelKeyboard.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SUPPORTS_MACCATALYST: NO
+    dependencies:
+      - sdk: SwiftUI.framework
+      - sdk: UIKit.framework
+      - sdk: Security.framework
 
   VokelTests:
     type: bundle.unit-test

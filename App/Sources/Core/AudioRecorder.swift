@@ -37,6 +37,8 @@ final class AudioRecorder: @unchecked Sendable {
     private let streamChunkSize = 2560 // 160 ms at 16 kHz
     private var running = false
     private var paused = false
+    private var standbyMode = false
+    private var standbyCapturing = false
     private var preferBuiltInMicCurrent = true
     private var retainInMemory = true
     private var diskWriter: DiskAudioStreamWriter?
@@ -60,6 +62,13 @@ final class AudioRecorder: @unchecked Sendable {
         let frames = totalCapturedFrames
         lock.unlock()
         return Double(frames) / 16_000.0
+    }
+
+    var isStandbyActive: Bool {
+        lock.lock()
+        let active = running && standbyMode
+        lock.unlock()
+        return active
     }
 
     deinit {
@@ -147,6 +156,54 @@ final class AudioRecorder: @unchecked Sendable {
         }
     }
 
+    /// Starts a near-zero-CPU background audio standby tap (used by KeyboardSessionServer) so
+    /// keyboard-initiated dictations begin in <10 ms without leaving the user's current app.
+    func startStandby(preferBuiltInMic: Bool = true) async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            sessionQueue.async { [weak self] in
+                guard let self else {
+                    continuation.resume()
+                    return
+                }
+                do {
+                    try self.startStandbySync(preferBuiltInMic: preferBuiltInMic)
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    func beginStandbyCapture() {
+        lock.lock()
+        samples.removeAll(keepingCapacity: true)
+        streamBuffer.removeAll(keepingCapacity: true)
+        totalCapturedFrames = 0
+        smoothedLevel = 0
+        standbyCapturing = true
+        lock.unlock()
+    }
+
+    func endStandbyCapture() -> [Float] {
+        lock.lock()
+        standbyCapturing = false
+        let remaining = streamBuffer
+        streamBuffer.removeAll(keepingCapacity: true)
+        let captured = samples
+        samples.removeAll(keepingCapacity: true)
+        smoothedLevel = 0
+        lock.unlock()
+        if !remaining.isEmpty {
+            onSamplesChunk?(remaining)
+        }
+        return captured
+    }
+
+    func stopStandby() async {
+        _ = await stop()
+    }
+
     private func configureAudioSession(preferBuiltInMic: Bool) throws {
         let session = AVAudioSession.sharedInstance()
         do {
@@ -213,6 +270,8 @@ final class AudioRecorder: @unchecked Sendable {
         smoothedLevel = 0
         running = true
         paused = false
+        standbyMode = false
+        standbyCapturing = true
         lock.unlock()
 
         installSessionObservers()
@@ -226,7 +285,51 @@ final class AudioRecorder: @unchecked Sendable {
             lock.lock()
             running = false
             paused = false
+            standbyMode = false
+            standbyCapturing = false
             self.diskWriter = nil
+            lock.unlock()
+            throw error
+        }
+    }
+
+    private func startStandbySync(preferBuiltInMic: Bool) throws {
+        if running && standbyMode {
+            return
+        }
+        if running {
+            _ = stopSync()
+        }
+        self.preferBuiltInMicCurrent = preferBuiltInMic
+        try configureAudioSession(preferBuiltInMic: preferBuiltInMic)
+
+        lock.lock()
+        samples.removeAll(keepingCapacity: true)
+        streamBuffer.removeAll(keepingCapacity: true)
+        retainInMemory = true
+        diskWriter = nil
+        totalCapturedFrames = 0
+        lastFrameTimestamp = CFAbsoluteTimeGetCurrent()
+        smoothedLevel = 0
+        running = true
+        paused = false
+        standbyMode = true
+        standbyCapturing = false
+        lock.unlock()
+
+        installSessionObservers()
+
+        do {
+            try startEngineTap()
+            startWatchdog()
+        } catch {
+            removeObservers()
+            stopWatchdog()
+            lock.lock()
+            running = false
+            paused = false
+            standbyMode = false
+            standbyCapturing = false
             lock.unlock()
             throw error
         }
@@ -371,6 +474,15 @@ final class AudioRecorder: @unchecked Sendable {
 
     private func handle(buffer: AVAudioPCMBuffer, inFormat: AVAudioFormat) {
         guard running, !paused, let conv = converter else { return }
+
+        // In warm keyboard standby (between dictations), keep the audio engine alive with near-zero CPU.
+        lock.lock()
+        let isStandbyIdle = standbyMode && !standbyCapturing
+        if isStandbyIdle {
+            lastFrameTimestamp = CFAbsoluteTimeGetCurrent()
+        }
+        lock.unlock()
+        if isStandbyIdle { return }
         let ratio = 16_000.0 / inFormat.sampleRate
         let outCap = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 128
         guard let out = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: outCap) else { return }
@@ -438,6 +550,8 @@ final class AudioRecorder: @unchecked Sendable {
         let wasPaused = paused
         running = false
         paused = false
+        standbyMode = false
+        standbyCapturing = false
         stopWatchdog()
         removeObservers()
         if !wasPaused {

@@ -9,29 +9,37 @@
 /* Begin PBXBuildFile section */
 		0303EE6BFF6726995F479BB4 /* MeetingRecordingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A2F23D6A17B61323F195343 /* MeetingRecordingView.swift */; };
 		04A6F00FDB9442170EDFC550 /* DictationModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4871AFBF1410FF3A28739147 /* DictationModels.swift */; };
+		09154D57E7909B461B4F3CFF /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A6CCAE4936D2EDFA8C6BF721 /* Security.framework */; };
 		0996EA026225426E38C5B7AD /* DictateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50F2844C57D9EF8E70A67692 /* DictateView.swift */; };
 		169E5A806835F60986FB5C25 /* VocabularyStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94080A85E3224B9618C3DA51 /* VocabularyStore.swift */; };
+		1993547E2F9C5D81E61395C4 /* VokelKeyboard.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 67F99D7C0DC372B53E0571CD /* VokelKeyboard.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		1B13A0C8D987AF4D98868F3C /* DesignTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CFBC53A39EDA36FA0E930C7 /* DesignTokens.swift */; };
 		1F1A10CA43F9671A2543E953 /* AppShortcuts.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = BC4B1B10E73EA5BD63829A97 /* AppShortcuts.xcstrings */; };
 		2024E5A0FC0EDBA3111B3189 /* MeetingSetupSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD4949290D601BB7A370E2F5 /* MeetingSetupSheet.swift */; };
+		203ED78419F00447EB49938C /* DesignTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CFBC53A39EDA36FA0E930C7 /* DesignTokens.swift */; };
 		2359C5EAB9A25D97A6D8760C /* TinyASR.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 89715875C6877EFFDEAB482F /* TinyASR.xcframework */; };
 		2BF4CB67370A85CB66664494 /* OpenVokelDictationIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4482DCA05DE0844808DAD25 /* OpenVokelDictationIntent.swift */; };
 		2DC33112F81A8ED624190E43 /* sounds in Resources */ = {isa = PBXBuildFile; fileRef = BAF0507B54ACF2D58EDEF579 /* sounds */; };
 		3329E58A0D90BA0950B7F298 /* MeetingController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55930AF9FE934C00EF13ED2A /* MeetingController.swift */; };
 		3C758C4CC691C97B7CB21118 /* VocabularyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11F62BDFCBC86D43241139C0 /* VocabularyView.swift */; };
 		460FC4DFB5D128AB920D3E28 /* ContextRefiner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B83DF5D524EC24D5D5637B8 /* ContextRefiner.swift */; };
+		477041EFC430BFDE334D38C1 /* KeyboardSessionServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91FEC33CE2849ECE9A922D0C /* KeyboardSessionServer.swift */; };
 		481C54ECF59CE59FC76582D2 /* FoundationModels.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1807F6761FC5EB0DD8600649 /* FoundationModels.framework */; };
 		4AFD050F239C755616833D8D /* WaveformView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B76E140CB1C7623F33E33B2E /* WaveformView.swift */; };
 		4C8AE985BF5E22DBAD4B2011 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = F9B755A01078FAFFDC22FEC6 /* InfoPlist.xcstrings */; };
+		4CE7A03253C15FF96B13A984 /* KeyboardSharedBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BC0A42120AF4E51E8A8F7CA /* KeyboardSharedBridge.swift */; };
 		50F97BA11B7B862D09071DB0 /* RootTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 356A7C273156699DFF1B9F4F /* RootTabView.swift */; };
 		52E02DC48D9E9C193521ADD9 /* Speech.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 23D30AE93E3FBB15142EBCAC /* Speech.framework */; };
 		554E14376A22E1032F17C983 /* AppIntents.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0FC3FB68A191921B232570A0 /* AppIntents.framework */; };
 		581F2425559BF7A4DE3DE267 /* Fixtures in Resources */ = {isa = PBXBuildFile; fileRef = 23F8EE14D7B539101B6437CF /* Fixtures */; };
 		5C20488426D38CDC9A802D1C /* AdaptiveActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C8A2754290D78E43B34CC13 /* AdaptiveActions.swift */; };
 		633362B1B492457F62A5F2F1 /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B40209F6EA9320093033371A /* WidgetKit.framework */; };
+		63AA7B26422363F6BF996063 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B4A88A25E79266D051989A76 /* UIKit.framework */; };
 		64B4AA9BB1A27DA46453F2A2 /* DictationIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4EC9B171766C6EEA246B92A /* DictationIntents.swift */; };
+		66EFE1F06CD04C61B0839E96 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99338B8B091023D21AA41E8C /* KeyboardViewController.swift */; };
 		7D6CC249EA98E39CDB8D55C5 /* VokelApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9899892EA0746BC9A40B6D68 /* VokelApp.swift */; };
 		7FCED34511F0254DBB620BD0 /* Translation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8C80866DC195967CACA1588E /* Translation.framework */; };
+		7FD882CC8768828A1D28F135 /* KeyboardSharedBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BC0A42120AF4E51E8A8F7CA /* KeyboardSharedBridge.swift */; };
 		85D160474E8E310DEA94FDE9 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8056CDC10C260FDC1F3F0314 /* SettingsView.swift */; };
 		86B568E7D6027C17BFF4A97B /* TinyASRBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4098BE065525297494A4651 /* TinyASRBridge.swift */; };
 		91447E79ED95829AA93AD2A6 /* TextComparison.swift in Sources */ = {isa = PBXBuildFile; fileRef = 768ACC3C32BC70259160E346 /* TextComparison.swift */; };
@@ -43,7 +51,9 @@
 		9E2A440127D8692E77335C95 /* TranslationEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EDC03303458B5BDA06A55FC /* TranslationEngine.swift */; };
 		A201E5874E626E10A39C08D8 /* AppIntents.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0FC3FB68A191921B232570A0 /* AppIntents.framework */; };
 		A606FA24ECF5F88A30951594 /* AcadieMarkView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486A6CC8B4FAEECC40282257 /* AcadieMarkView.swift */; };
+		AE7DE8045CD1B440B52781F1 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = B8A530BF0917CAC385A005E8 /* Localizable.xcstrings */; };
 		B218FBC4649B13DF738F8F4D /* HistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0D23C9C1C2649BA374414BF /* HistoryView.swift */; };
+		B904093F3743F094D8F64DEE /* Continuation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AD41051D42F031F6BD91C34 /* Continuation.swift */; };
 		BB227DCF45F31D27961E03BE /* RecordDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E1F62908965CCE4300DF7F5 /* RecordDetailView.swift */; };
 		C2B6F3297CDC73AB7E8A18C4 /* SpeechReadoutController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC58FE25F1F9D2642B709BDA /* SpeechReadoutController.swift */; };
 		C42D8D86BBC3F0D40D8D3463 /* VokelControls.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 70B2E5F031688D09DACFD91F /* VokelControls.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -56,15 +66,26 @@
 		D24BEEF5C2761D01FDCAA6FA /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 81010D9B2434DFF162DF9E99 /* SwiftUI.framework */; };
 		D4C609D2F2613508BC6EEA1B /* DictationController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEB3C449D0CD8DD6DD6EE763 /* DictationController.swift */; };
 		D636EF69541642841F3B2293 /* Licenses in Resources */ = {isa = PBXBuildFile; fileRef = B9FD5CB425BB9477E99B9EDF /* Licenses */; };
+		D662DFD7AE17990C317D02B6 /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 81010D9B2434DFF162DF9E99 /* SwiftUI.framework */; };
 		D87B63C7717DA09EBBA8638A /* L10n.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DBEBB29499942A70A5D0CD5 /* L10n.swift */; };
+		E2F762BF9E78A21383380C05 /* KeyboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90F857875E67393C83271C6E /* KeyboardView.swift */; };
 		E67E55AB3E80B085B5C761BC /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = D47B7F18ECF5EDD86AC680C4 /* Assets.xcassets */; };
+		E7723391AD2052E183DC0B4F /* KeyboardClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = F788345DFEAC91E5972F5275 /* KeyboardClient.swift */; };
 		EA27D70ADF1F4F722D21C818 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = C15F5B300D5AD782F3C31CAF /* Localizable.xcstrings */; };
 		EC33562ED9AEEC270909A04F /* VokelUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C94267AA8CBF4AE0FD1D4B9 /* VokelUITests.swift */; };
+		F6AC1EF5DD8D3FBA34B62F1C /* Network.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B95D872394055BF2A6841D6A /* Network.framework */; };
 		FA7B7AECEB692C8F19F35029 /* VokelControlsBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD3D9F2164F13E50767B8F0E /* VokelControlsBundle.swift */; };
 		FAD99B9E68B6DF872A9783AA /* Continuation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AD41051D42F031F6BD91C34 /* Continuation.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		302C8B21A35992A2D88B9DCF /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 011097B5F2D778681789626B /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 4CE47A801298E53CDEAA0C30;
+			remoteInfo = VokelKeyboard;
+		};
 		4CDA52A67C317921DCCA4F9C /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 011097B5F2D778681789626B /* Project object */;
@@ -96,6 +117,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				C42D8D86BBC3F0D40D8D3463 /* VokelControls.appex in Embed Foundation Extensions */,
+				1993547E2F9C5D81E61395C4 /* VokelKeyboard.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -106,6 +128,7 @@
 		0FC3FB68A191921B232570A0 /* AppIntents.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AppIntents.framework; path = System/Library/Frameworks/AppIntents.framework; sourceTree = SDKROOT; };
 		11F62BDFCBC86D43241139C0 /* VocabularyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VocabularyView.swift; sourceTree = "<group>"; };
 		1807F6761FC5EB0DD8600649 /* FoundationModels.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = FoundationModels.framework; path = System/Library/Frameworks/FoundationModels.framework; sourceTree = SDKROOT; };
+		1BC0A42120AF4E51E8A8F7CA /* KeyboardSharedBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardSharedBridge.swift; sourceTree = "<group>"; };
 		1E1F62908965CCE4300DF7F5 /* RecordDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordDetailView.swift; sourceTree = "<group>"; };
 		1FC4FD0FC6BD1F08C663019F /* VokelCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VokelCoreTests.swift; sourceTree = "<group>"; };
 		23D30AE93E3FBB15142EBCAC /* Speech.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Speech.framework; path = System/Library/Frameworks/Speech.framework; sourceTree = SDKROOT; };
@@ -124,6 +147,7 @@
 		5C8A2754290D78E43B34CC13 /* AdaptiveActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveActions.swift; sourceTree = "<group>"; };
 		5FFF31FE89CAF84F15883F3B /* AppleSpeechEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleSpeechEngine.swift; sourceTree = "<group>"; };
 		676FA72EEC46C674448AED7F /* Vokel.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Vokel.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		67F99D7C0DC372B53E0571CD /* VokelKeyboard.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = VokelKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		70B2E5F031688D09DACFD91F /* VokelControls.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = VokelControls.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		73313623114CD71D6C37288D /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		749C57086E91116B96E81A72 /* AVFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFoundation.framework; path = System/Library/Frameworks/AVFoundation.framework; sourceTree = SDKROOT; };
@@ -135,16 +159,23 @@
 		8C80866DC195967CACA1588E /* Translation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Translation.framework; path = System/Library/Frameworks/Translation.framework; sourceTree = SDKROOT; };
 		8DA1CCEBA0263F26BF2A9A4F /* AudioStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioStorage.swift; sourceTree = "<group>"; };
 		8EDC03303458B5BDA06A55FC /* TranslationEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranslationEngine.swift; sourceTree = "<group>"; };
+		90F857875E67393C83271C6E /* KeyboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardView.swift; sourceTree = "<group>"; };
+		91FEC33CE2849ECE9A922D0C /* KeyboardSessionServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardSessionServer.swift; sourceTree = "<group>"; };
 		94080A85E3224B9618C3DA51 /* VocabularyStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VocabularyStore.swift; sourceTree = "<group>"; };
 		9899892EA0746BC9A40B6D68 /* VokelApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VokelApp.swift; sourceTree = "<group>"; };
 		98B2986AF1BD83FAF3E4FE69 /* VokelTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = VokelTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		99338B8B091023D21AA41E8C /* KeyboardViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardViewController.swift; sourceTree = "<group>"; };
 		9DBEBB29499942A70A5D0CD5 /* L10n.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = L10n.swift; sourceTree = "<group>"; };
+		A6CCAE4936D2EDFA8C6BF721 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
 		A6FF50B298F34D17EECE15A4 /* TinyASRParallel.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TinyASRParallel.h; sourceTree = "<group>"; };
 		AC58FE25F1F9D2642B709BDA /* SpeechReadoutController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechReadoutController.swift; sourceTree = "<group>"; };
 		AD4949290D601BB7A370E2F5 /* MeetingSetupSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingSetupSheet.swift; sourceTree = "<group>"; };
 		AEB3C449D0CD8DD6DD6EE763 /* DictationController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictationController.swift; sourceTree = "<group>"; };
 		B40209F6EA9320093033371A /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
+		B4A88A25E79266D051989A76 /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
 		B76E140CB1C7623F33E33B2E /* WaveformView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WaveformView.swift; sourceTree = "<group>"; };
+		B8A530BF0917CAC385A005E8 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
+		B95D872394055BF2A6841D6A /* Network.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Network.framework; path = System/Library/Frameworks/Network.framework; sourceTree = SDKROOT; };
 		B9FD5CB425BB9477E99B9EDF /* Licenses */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Licenses; path = App/Resources/Licenses; sourceTree = SOURCE_ROOT; };
 		BAF0507B54ACF2D58EDEF579 /* sounds */ = {isa = PBXFileReference; lastKnownFileType = folder; name = sounds; path = App/Resources/sounds; sourceTree = SOURCE_ROOT; };
 		BBBFD394904722A24571F55D /* MeetingReportGenerator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingReportGenerator.swift; sourceTree = "<group>"; };
@@ -161,16 +192,28 @@
 		E4482DCA05DE0844808DAD25 /* OpenVokelDictationIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenVokelDictationIntent.swift; sourceTree = "<group>"; };
 		F0D23C9C1C2649BA374414BF /* HistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryView.swift; sourceTree = "<group>"; };
 		F4098BE065525297494A4651 /* TinyASRBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TinyASRBridge.swift; sourceTree = "<group>"; };
+		F788345DFEAC91E5972F5275 /* KeyboardClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardClient.swift; sourceTree = "<group>"; };
 		F9B755A01078FAFFDC22FEC6 /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = InfoPlist.xcstrings; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		5BAC082C9DDC4885E13FAC62 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D662DFD7AE17990C317D02B6 /* SwiftUI.framework in Frameworks */,
+				63AA7B26422363F6BF996063 /* UIKit.framework in Frameworks */,
+				09154D57E7909B461B4F3CFF /* Security.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		684BA8C736B12E65895BEED9 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 				2359C5EAB9A25D97A6D8760C /* TinyASR.xcframework in Frameworks */,
 				97BD17301F5A14E2574BC7A3 /* AVFoundation.framework in Frameworks */,
+				F6AC1EF5DD8D3FBA34B62F1C /* Network.framework in Frameworks */,
 				52E02DC48D9E9C193521ADD9 /* Speech.framework in Frameworks */,
 				7FCED34511F0254DBB620BD0 /* Translation.framework in Frameworks */,
 				481C54ECF59CE59FC76582D2 /* FoundationModels.framework in Frameworks */,
@@ -196,6 +239,7 @@
 			children = (
 				676FA72EEC46C674448AED7F /* Vokel.app */,
 				70B2E5F031688D09DACFD91F /* VokelControls.appex */,
+				67F99D7C0DC372B53E0571CD /* VokelKeyboard.appex */,
 				98B2986AF1BD83FAF3E4FE69 /* VokelTests.xctest */,
 				8B49F9B5F511AAF1B9F2C694 /* VokelUITests.xctest */,
 			);
@@ -226,10 +270,13 @@
 				0FC3FB68A191921B232570A0 /* AppIntents.framework */,
 				749C57086E91116B96E81A72 /* AVFoundation.framework */,
 				1807F6761FC5EB0DD8600649 /* FoundationModels.framework */,
+				B95D872394055BF2A6841D6A /* Network.framework */,
+				A6CCAE4936D2EDFA8C6BF721 /* Security.framework */,
 				23D30AE93E3FBB15142EBCAC /* Speech.framework */,
 				81010D9B2434DFF162DF9E99 /* SwiftUI.framework */,
 				89715875C6877EFFDEAB482F /* TinyASR.xcframework */,
 				8C80866DC195967CACA1588E /* Translation.framework */,
+				B4A88A25E79266D051989A76 /* UIKit.framework */,
 				B40209F6EA9320093033371A /* WidgetKit.framework */,
 			);
 			name = Frameworks;
@@ -245,6 +292,7 @@
 				2AD41051D42F031F6BD91C34 /* Continuation.swift */,
 				AEB3C449D0CD8DD6DD6EE763 /* DictationController.swift */,
 				4871AFBF1410FF3A28739147 /* DictationModels.swift */,
+				91FEC33CE2849ECE9A922D0C /* KeyboardSessionServer.swift */,
 				9DBEBB29499942A70A5D0CD5 /* L10n.swift */,
 				55930AF9FE934C00EF13ED2A /* MeetingController.swift */,
 				BBBFD394904722A24571F55D /* MeetingReportGenerator.swift */,
@@ -292,6 +340,7 @@
 				514FF82E0DEF6BB77F6361F2 /* Core */,
 				870649F7761B835CD6EF622B /* Design */,
 				6DA0FC4631A699920B25DF90 /* Intents */,
+				A27EA5A706853A508EBB6A72 /* Shared */,
 				6E2109C60E7434008BB7F52F /* Views */,
 			);
 			name = Sources;
@@ -306,6 +355,14 @@
 				3CFBC53A39EDA36FA0E930C7 /* DesignTokens.swift */,
 			);
 			path = Design;
+			sourceTree = "<group>";
+		};
+		A27EA5A706853A508EBB6A72 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				1BC0A42120AF4E51E8A8F7CA /* KeyboardSharedBridge.swift */,
+			);
+			path = Shared;
 			sourceTree = "<group>";
 		};
 		A4043C24C704695AA505EA6D /* UITests */ = {
@@ -326,8 +383,10 @@
 				B8C3EC467AA7A10D48279802 /* App */,
 				BFF2D6FB9625A782BED34336 /* Config */,
 				1E2D7830F5B1DCA71E0DD54F /* Controls */,
+				F3D971C5EDD1492B4EAB98FB /* Keyboard */,
 				CAB0C9798764FCE1B715F289 /* Localization */,
 				2ACF4CF381075B0DE8253B62 /* Resources */,
+				D86FB52CFE5246FC2F62405B /* Resources */,
 				781280ACD17A1F79511EA359 /* Sources */,
 				CE53E00FD562B3995E954C2E /* Tests */,
 				A4043C24C704695AA505EA6D /* UITests */,
@@ -371,6 +430,25 @@
 			path = Tests;
 			sourceTree = "<group>";
 		};
+		D86FB52CFE5246FC2F62405B /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				B8A530BF0917CAC385A005E8 /* Localizable.xcstrings */,
+			);
+			name = Resources;
+			path = Keyboard/Resources;
+			sourceTree = "<group>";
+		};
+		F3D971C5EDD1492B4EAB98FB /* Keyboard */ = {
+			isa = PBXGroup;
+			children = (
+				F788345DFEAC91E5972F5275 /* KeyboardClient.swift */,
+				90F857875E67393C83271C6E /* KeyboardView.swift */,
+				99338B8B091023D21AA41E8C /* KeyboardViewController.swift */,
+			);
+			path = Keyboard;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -387,6 +465,7 @@
 			);
 			dependencies = (
 				BF63B3F267AF8CF970EDCF06 /* PBXTargetDependency */,
+				29B564F0A3E0ADBC33526235 /* PBXTargetDependency */,
 			);
 			name = Vokel;
 			packageProductDependencies = (
@@ -394,6 +473,25 @@
 			productName = Vokel;
 			productReference = 676FA72EEC46C674448AED7F /* Vokel.app */;
 			productType = "com.apple.product-type.application";
+		};
+		4CE47A801298E53CDEAA0C30 /* VokelKeyboard */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 2D7B421E6353EFCC030F81CB /* Build configuration list for PBXNativeTarget "VokelKeyboard" */;
+			buildPhases = (
+				A45A99F83F20CCD2CB104FF6 /* Sources */,
+				D9BF5296C8D37795E8775D4F /* Resources */,
+				5BAC082C9DDC4885E13FAC62 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = VokelKeyboard;
+			packageProductDependencies = (
+			);
+			productName = VokelKeyboard;
+			productReference = 67F99D7C0DC372B53E0571CD /* VokelKeyboard.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 		7B436270EC8BB25FAFB87ECA /* VokelControls */ = {
 			isa = PBXNativeTarget;
@@ -463,6 +561,9 @@
 					1B3B41C05E0FC723884AFDF4 = {
 						ProvisioningStyle = Automatic;
 					};
+					4CE47A801298E53CDEAA0C30 = {
+						ProvisioningStyle = Automatic;
+					};
 					7B436270EC8BB25FAFB87ECA = {
 						ProvisioningStyle = Automatic;
 					};
@@ -496,6 +597,7 @@
 			targets = (
 				1B3B41C05E0FC723884AFDF4 /* Vokel */,
 				7B436270EC8BB25FAFB87ECA /* VokelControls */,
+				4CE47A801298E53CDEAA0C30 /* VokelKeyboard */,
 				93DD8919103495591A328AED /* VokelTests */,
 				9B6C440DB54516097C05DE50 /* VokelUITests */,
 			);
@@ -530,6 +632,14 @@
 			buildActionMask = 2147483647;
 			files = (
 				581F2425559BF7A4DE3DE267 /* Fixtures in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D9BF5296C8D37795E8775D4F /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AE7DE8045CD1B440B52781F1 /* Localizable.xcstrings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -570,6 +680,8 @@
 				64B4AA9BB1A27DA46453F2A2 /* DictationIntents.swift in Sources */,
 				04A6F00FDB9442170EDFC550 /* DictationModels.swift in Sources */,
 				B218FBC4649B13DF738F8F4D /* HistoryView.swift in Sources */,
+				477041EFC430BFDE334D38C1 /* KeyboardSessionServer.swift in Sources */,
+				4CE7A03253C15FF96B13A984 /* KeyboardSharedBridge.swift in Sources */,
 				D87B63C7717DA09EBBA8638A /* L10n.swift in Sources */,
 				3329E58A0D90BA0950B7F298 /* MeetingController.swift in Sources */,
 				0303EE6BFF6726995F479BB4 /* MeetingRecordingView.swift in Sources */,
@@ -600,9 +712,27 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A45A99F83F20CCD2CB104FF6 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B904093F3743F094D8F64DEE /* Continuation.swift in Sources */,
+				203ED78419F00447EB49938C /* DesignTokens.swift in Sources */,
+				E7723391AD2052E183DC0B4F /* KeyboardClient.swift in Sources */,
+				7FD882CC8768828A1D28F135 /* KeyboardSharedBridge.swift in Sources */,
+				E2F762BF9E78A21383380C05 /* KeyboardView.swift in Sources */,
+				66EFE1F06CD04C61B0839E96 /* KeyboardViewController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		29B564F0A3E0ADBC33526235 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 4CE47A801298E53CDEAA0C30 /* VokelKeyboard */;
+			targetProxy = 302C8B21A35992A2D88B9DCF /* PBXContainerItemProxy */;
+		};
 		BF63B3F267AF8CF970EDCF06 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 7B436270EC8BB25FAFB87ECA /* VokelControls */;
@@ -639,11 +769,34 @@
 			};
 			name = Release;
 		};
+		1628E020A03407028D747C06 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Keyboard/VokelKeyboard.entitlements;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Keyboard/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = ca.gth.vokel.keyboard;
+				PRODUCT_NAME = VokelKeyboard;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 		1CA2110D7BA721C6791F4CD1 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = App/Vokel.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
@@ -661,6 +814,28 @@
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_OBJC_BRIDGING_HEADER = "App/Sources/Core/Vokel-Bridging-Header.h";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		1D8B04536CF5EE42DAA67F7B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Keyboard/VokelKeyboard.entitlements;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Keyboard/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = ca.gth.vokel.keyboard;
+				PRODUCT_NAME = VokelKeyboard;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTS_MACCATALYST = NO;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
@@ -691,6 +866,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = App/Vokel.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
@@ -924,6 +1100,15 @@
 			buildConfigurations = (
 				DA8F8436D0893942C8609361 /* Debug */,
 				2005A6701701138D8A88FA51 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		2D7B421E6353EFCC030F81CB /* Build configuration list for PBXNativeTarget "VokelKeyboard" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1D8B04536CF5EE42DAA67F7B /* Debug */,
+				1628E020A03407028D747C06 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

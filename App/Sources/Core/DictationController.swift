@@ -46,12 +46,14 @@ final class DictationController {
             refreshAppleSpeechStatus()
             refreshTranslationAvailability()
             refreshContextualRefinerAvailability()
+            KeyboardSessionServer.shared.syncSharedMetadata()
         }
     }
     var translationTarget: TranslationTarget {
         didSet {
             defaults.set(translationTarget.rawValue, forKey: "td.translationTarget")
             handleTranslationTargetChanged()
+            KeyboardSessionServer.shared.syncSharedMetadata()
         }
     }
     var selectedEngine: SpeechEngineChoice {
@@ -529,6 +531,9 @@ final class DictationController {
 
         playback.stop()
         speechReadout.stop()
+        if KeyboardSessionServer.shared.isArmed {
+            await KeyboardSessionServer.shared.disarmSession()
+        }
         feedbackMessage = nil
         suggestedTerms = []
         lastContextualChanges = []
@@ -952,6 +957,7 @@ final class DictationController {
 
             phase = .idle
             cues.notifySuccess(hapticsEnabled: hapticsEnabled)
+            KeyboardSessionServer.shared.syncSharedMetadata(lastText: finalTranslation ?? finalTranscript)
 
             if autoSpeakTranslation,
                let spokenTranslation = finalTranslation,
@@ -1288,6 +1294,17 @@ final class DictationController {
             } else {
                 Task { await toggleRecording() }
             }
+        } else if action == "keyboard-arm" {
+            Task {
+                let armed = await KeyboardSessionServer.shared.armSession()
+                if armed {
+                    self.showFeedback(L10n.tr("keyboard.banner.armed_toast"))
+                } else if let err = KeyboardSessionServer.shared.lastErrorMessage {
+                    self.phase = .error(err)
+                }
+            }
+        } else if action == "keyboard-setup" {
+            showFeedback(L10n.tr("keyboard.banner.setup_toast"))
         }
     }
 
