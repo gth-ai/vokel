@@ -8,22 +8,35 @@ enum KeyboardBridgeStatus: String, Codable, Equatable, Sendable {
 }
 
 struct KeyboardBridgeState: Codable, Equatable, Sendable {
+    let stateRevision: UInt64
+    let dictationID: String?
     let status: KeyboardBridgeStatus
+    let committedText: String
+    let partialText: String
     let liveText: String
     let finalText: String?
+    let finalDictationID: String?
+    let finalTextUpdatedAt: Double
     let finalSequence: UInt64
+    let clearedLastTextRevision: UInt64
     let levels: [Float]
     let detectedLanguage: String?
     let languageCode: String
     let translationTargetCode: String
+    let recordingElapsedSeconds: Int
     let remainingStandbySeconds: Int
+    let noticeMessage: String?
     let errorMessage: String?
 }
 
 struct KeyboardStartRequest: Codable, Equatable, Sendable {
-    let beforeCursor: String?
+    let dictationID: String?
     let languageCode: String?
     let translationTargetCode: String?
+}
+
+struct KeyboardDictationCommandRequest: Codable, Equatable, Sendable {
+    let dictationID: String?
 }
 
 struct KeyboardConfigRequest: Codable, Equatable, Sendable {
@@ -31,74 +44,173 @@ struct KeyboardConfigRequest: Codable, Equatable, Sendable {
     let translationTargetCode: String?
 }
 
-struct KeyboardSharedSnapshot: Codable, Equatable, Sendable {
+/// One-time short-lived activation ticket written by `VokelKeyboard` right before opening `vokel://keyboard-arm`.
+/// Prevents external apps or links from silently arming the microphone via the public URL scheme.
+struct KeyboardArmTicket: Codable, Equatable, Sendable {
+    let nonce: String
+    let createdAt: Double
+
+    static let ttlSeconds: TimeInterval = 20
+}
+
+/// Host-owned session coordinates & recent text (written solely by `Vokel` to prevent cross-process races).
+struct KeyboardSharedSession: Codable, Equatable, Sendable {
     var port: UInt16
     var token: String
     var armedUntilEpoch: Double
-    var languageCode: String
-    var translationTargetCode: String
     var lastText: String
     var lastTextUpdatedAt: Double
+    var themeMode: String
 
-    static let empty = KeyboardSharedSnapshot(
+    static let empty = KeyboardSharedSession(
         port: 0,
         token: "",
         armedUntilEpoch: 0,
-        languageCode: "auto",
-        translationTargetCode: "off",
         lastText: "",
-        lastTextUpdatedAt: 0
+        lastTextUpdatedAt: 0,
+        themeMode: "dark"
     )
+
+    static let lastTextTTLSeconds: TimeInterval = 15 * 60 // 15 min retention cap
 
     var isLikelyArmed: Bool {
         port > 0 && !token.isEmpty && armedUntilEpoch > Date().timeIntervalSince1970
     }
+
+    var freshLastText: String {
+        guard !lastText.isEmpty, lastTextUpdatedAt > 0 else { return "" }
+        guard (Date().timeIntervalSince1970 - lastTextUpdatedAt) <= Self.lastTextTTLSeconds else {
+            return ""
+        }
+        return lastText
+    }
+}
+
+/// Separate Keychain record for keyboard language/translation preferences (can be updated while cold without clobbering session state).
+struct KeyboardSharedPreferences: Codable, Equatable, Sendable {
+    var languageCode: String
+    var translationTargetCode: String
+    var updatedAt: Double
+
+    static let defaultPrefs = KeyboardSharedPreferences(
+        languageCode: "auto",
+        translationTargetCode: "off",
+        updatedAt: 0
+    )
 }
 
 /// Shared Keychain IPC store between Vokel and VokelKeyboard.
-/// Works on both paid and free Personal Apple Developer Teams via the team's wildcard keychain-access-groups
-/// (`$(AppIdentifierPrefix)ca.gth.vokel.shared`), requiring zero App Groups entitlement.
+/// Uses the team's wildcard keychain-access-groups (`$(AppIdentifierPrefix)ca.gth.vokel.shared`)
+/// so it works seamlessly on free Personal Apple Developer Teams with zero App Groups entitlement.
 enum VokelSharedKeychain {
     private static let service = "ca.gth.vokel.keyboard.bridge"
-    private static let account = "snapshot"
+    private static let sessionAccount = "session"
+    private static let prefsAccount = "prefs"
+    private static let armTicketAccount = "arm_ticket"
 
-    private static var configuredAccessGroup: String? {
+    static var configuredAccessGroup: String? {
         guard let raw = Bundle.main.object(forInfoDictionaryKey: "VokelKeychainAccessGroup") as? String else {
             return nil
         }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.contains("$(") else { return nil }
+        // On unsigned Simulator test builds, $(AppIdentifierPrefix) expands to "", leaving bare "ca.gth.vokel.shared".
+        // Require a real Team ID prefix before treating it as an active shared Keychain access group.
+        let suffix = ".ca.gth.vokel.shared"
+        guard trimmed.hasSuffix(suffix), trimmed.count > suffix.count else { return nil }
         return trimmed
     }
 
-    static func load() -> KeyboardSharedSnapshot {
-        if let group = configuredAccessGroup, let data = readRaw(accessGroup: group),
-           let decoded = try? JSONDecoder().decode(KeyboardSharedSnapshot.self, from: data) {
-            return decoded
-        }
-        if let data = readRaw(accessGroup: nil),
-           let decoded = try? JSONDecoder().decode(KeyboardSharedSnapshot.self, from: data) {
+    static func loadSession() -> KeyboardSharedSession {
+        if let data = readRaw(account: sessionAccount, accessGroup: configuredAccessGroup),
+           var decoded = try? JSONDecoder().decode(KeyboardSharedSession.self, from: data) {
+            if !decoded.lastText.isEmpty && decoded.freshLastText.isEmpty {
+                decoded.lastText = ""
+                decoded.lastTextUpdatedAt = 0
+                _ = saveSession(decoded)
+            }
             return decoded
         }
         return .empty
     }
 
     @discardableResult
-    static func save(_ snapshot: KeyboardSharedSnapshot) -> Bool {
-        guard let data = try? JSONEncoder().encode(snapshot) else { return false }
-        if let group = configuredAccessGroup, writeRaw(data, accessGroup: group) {
-            return true
-        }
-        return writeRaw(data, accessGroup: nil)
+    static func saveSession(_ session: KeyboardSharedSession) -> OSStatus {
+        guard let data = try? JSONEncoder().encode(session) else { return errSecParam }
+        return writeRaw(data, account: sessionAccount, accessGroup: configuredAccessGroup)
     }
 
-    static func update(_ mutate: (inout KeyboardSharedSnapshot) -> Void) {
-        var current = load()
+    @discardableResult
+    static func updateSession(_ mutate: (inout KeyboardSharedSession) -> Void) -> OSStatus {
+        var current = loadSession()
         mutate(&current)
-        _ = save(current)
+        return saveSession(current)
     }
 
-    private static func readRaw(accessGroup: String?) -> Data? {
+    static func clearLastText() {
+        _ = updateSession { snap in
+            snap.lastText = ""
+            snap.lastTextUpdatedAt = 0
+        }
+    }
+
+    static func purgeExpiredLastTextIfNeeded() {
+        _ = loadSession()
+    }
+
+    /// Writes a fresh one-time deep-link activation nonce valid for 20 seconds and returns it.
+    static func issueArmNonce() -> String {
+        let nonce = KeyboardBridgeAuth.generateToken()
+        let ticket = KeyboardArmTicket(nonce: nonce, createdAt: Date().timeIntervalSince1970)
+        if let data = try? JSONEncoder().encode(ticket) {
+            _ = writeRaw(data, account: armTicketAccount, accessGroup: configuredAccessGroup)
+        }
+        return nonce
+    }
+
+    /// Atomically verifies and consumes a one-time deep-link activation nonce.
+    static func consumeValidArmNonce(_ providedNonce: String?) -> Bool {
+        guard let providedNonce, !providedNonce.isEmpty else { return false }
+        let group = configuredAccessGroup
+        guard let data = readRaw(account: armTicketAccount, accessGroup: group),
+              let ticket = try? JSONDecoder().decode(KeyboardArmTicket.self, from: data) else {
+            return false
+        }
+        // Always burn the ticket on read attempt so it can never be replayed.
+        deleteRaw(account: armTicketAccount, accessGroup: group)
+        let age = Date().timeIntervalSince1970 - ticket.createdAt
+        guard age >= -2, age <= KeyboardArmTicket.ttlSeconds else { return false }
+        return KeyboardBridgeAuth.matches(expected: ticket.nonce, provided: providedNonce)
+    }
+
+    static func loadPreferences() -> KeyboardSharedPreferences {
+        let group = configuredAccessGroup
+        if let data = readRaw(account: prefsAccount, accessGroup: group),
+           let decoded = try? JSONDecoder().decode(KeyboardSharedPreferences.self, from: data) {
+            return decoded
+        }
+        return .defaultPrefs
+    }
+
+    @discardableResult
+    static func savePreferences(_ prefs: KeyboardSharedPreferences) -> OSStatus {
+        guard let data = try? JSONEncoder().encode(prefs) else { return errSecParam }
+        return writeRaw(data, account: prefsAccount, accessGroup: configuredAccessGroup)
+    }
+
+    private static func deleteRaw(account: String, accessGroup: String?) {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        if let accessGroup {
+            query[kSecAttrAccessGroup as String] = accessGroup
+        }
+        SecItemDelete(query as CFDictionary)
+    }
+
+    private static func readRaw(account: String, accessGroup: String?) -> Data? {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -115,7 +227,7 @@ enum VokelSharedKeychain {
         return result as? Data
     }
 
-    private static func writeRaw(_ data: Data, accessGroup: String?) -> Bool {
+    private static func writeRaw(_ data: Data, account: String, accessGroup: String?) -> OSStatus {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -132,40 +244,57 @@ enum VokelSharedKeychain {
 
         let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if updateStatus == errSecSuccess {
-            return true
+            return errSecSuccess
         }
         if updateStatus == errSecItemNotFound {
             var addQuery = query
             addQuery[kSecValueData as String] = data
             addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
+            return SecItemAdd(addQuery as CFDictionary, nil)
         }
-        return false
+        return updateStatus
     }
 }
 
-/// Cursor-aware spacing and capitalization formatter for inserting dictated text into any third-party app field.
+/// Cursor-aware inline spacing, capitalization, and language normalization helpers for VokelKeyboard.
 enum KeyboardTextFormatter {
+    /// Flattens paragraph breaks (`\n\n`) into clean single spaces for inline chat/keyboard preview & insertion.
+    static func inline(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+    }
+
+    /// Prevents bogus same-language translation states such as `FR -> FR`.
+    static func normalizedTranslationTarget(sourceCode: String, targetCode: String) -> String {
+        let src = sourceCode.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let dst = targetCode.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !dst.isEmpty, dst != "off" else { return "off" }
+        if src != "auto" && src == dst {
+            return "off"
+        }
+        return dst
+    }
+
     static func formatForInsertion(beforeCursor: String?, text: String) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
+        let cleaned = inline(text)
+        guard !cleaned.isEmpty else { return "" }
 
         guard let before = beforeCursor, !before.isEmpty else {
-            return capitalizeLeadingLetter(trimmed)
+            return capitalizeLeadingLetter(cleaned)
         }
 
         // Empty prefix or fresh line after newline -> start capitalized with no leading space.
         let lineTail = before.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last.map(String.init) ?? ""
         if lineTail.trimmingCharacters(in: .whitespaces).isEmpty {
-            return capitalizeLeadingLetter(trimmed)
+            return capitalizeLeadingLetter(cleaned)
         }
 
         // French/English elision apostrophe right before cursor (e.g. "j'", "l'", "d'") -> attach without space.
         if let last = before.last, last == "'" || last == "’" {
-            return trimmed
+            return cleaned
         }
 
-        return Continuation.join(before, trimmed)
+        return Continuation.join(before, cleaned)
     }
 
     private static func capitalizeLeadingLetter(_ text: String) -> String {

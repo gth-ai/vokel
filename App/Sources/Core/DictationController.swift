@@ -42,18 +42,26 @@ final class DictationController {
     var selectedLanguage: DictationLanguage {
         didSet {
             defaults.set(selectedLanguage.rawValue, forKey: "td.language")
+            // Prevent FR -> FR same-language translation pill confusion
+            if selectedLanguage != .auto && translationTarget.languageCode == selectedLanguage.rawValue {
+                translationTarget = .off
+            }
             prewarmSelectedModel()
             refreshAppleSpeechStatus()
             refreshTranslationAvailability()
             refreshContextualRefinerAvailability()
-            KeyboardSessionServer.shared.syncSharedMetadata()
+            KeyboardSessionServer.shared.syncPreferencesFromHost(language: selectedLanguage, translationTarget: translationTarget)
         }
     }
     var translationTarget: TranslationTarget {
         didSet {
+            if selectedLanguage != .auto && translationTarget.languageCode == selectedLanguage.rawValue {
+                translationTarget = .off
+                return
+            }
             defaults.set(translationTarget.rawValue, forKey: "td.translationTarget")
             handleTranslationTargetChanged()
-            KeyboardSessionServer.shared.syncSharedMetadata()
+            KeyboardSessionServer.shared.syncPreferencesFromHost(language: selectedLanguage, translationTarget: translationTarget)
         }
     }
     var selectedEngine: SpeechEngineChoice {
@@ -93,7 +101,10 @@ final class DictationController {
         didSet { defaults.set(preferBuiltInMic, forKey: "td.preferBuiltInMic") }
     }
     var themeMode: AppThemeMode {
-        didSet { defaults.set(themeMode.rawValue, forKey: "td.themeMode") }
+        didSet {
+            defaults.set(themeMode.rawValue, forKey: "td.themeMode")
+            KeyboardSessionServer.shared.syncSharedSessionMetadata()
+        }
     }
 
     // Live UI state
@@ -531,7 +542,7 @@ final class DictationController {
 
         playback.stop()
         speechReadout.stop()
-        if KeyboardSessionServer.shared.isArmed {
+        if KeyboardSessionServer.shared.isActiveOrArming {
             await KeyboardSessionServer.shared.disarmSession()
         }
         feedbackMessage = nil
@@ -957,7 +968,7 @@ final class DictationController {
 
             phase = .idle
             cues.notifySuccess(hapticsEnabled: hapticsEnabled)
-            KeyboardSessionServer.shared.syncSharedMetadata(lastText: finalTranslation ?? finalTranscript)
+            KeyboardSessionServer.shared.syncSharedSessionMetadata(lastText: finalTranslation ?? finalTranscript)
 
             if autoSpeakTranslation,
                let spokenTranslation = finalTranslation,
@@ -1295,12 +1306,22 @@ final class DictationController {
                 Task { await toggleRecording() }
             }
         } else if action == "keyboard-arm" {
+            // Require a valid short-lived one-time Keychain nonce written by VokelKeyboard so untrusted external links
+            // can never silently open the microphone or interrupt an active host dictation.
+            let nonce = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?
+                .first(where: { $0.name == "nonce" })?
+                .value
+            guard VokelSharedKeychain.consumeValidArmNonce(nonce) else {
+                showFeedback(L10n.tr("keyboard.banner.setup_toast"))
+                return
+            }
             Task {
-                let armed = await KeyboardSessionServer.shared.armSession()
+                let armed = await KeyboardSessionServer.shared.armSession(allowStoppingHostRecording: false)
                 if armed {
                     self.showFeedback(L10n.tr("keyboard.banner.armed_toast"))
                 } else if let err = KeyboardSessionServer.shared.lastErrorMessage {
-                    self.phase = .error(err)
+                    self.showFeedback(err)
                 }
             }
         } else if action == "keyboard-setup" {

@@ -244,7 +244,9 @@ struct DictateView: View {
 
     private var targetLanguageMenu: some View {
         Menu {
-            ForEach(TranslationTarget.allCases) { target in
+            ForEach(TranslationTarget.allCases.filter {
+                $0 == .off || controller.selectedLanguage == .auto || $0.languageCode != controller.selectedLanguage.rawValue
+            }) { target in
                 Button {
                     controller.translationTarget = target
                 } label: {
@@ -289,43 +291,7 @@ struct DictateView: View {
 
     @ViewBuilder
     private var statusOrErrorBanner: some View {
-        if keyboardServer.isArmed {
-            let mins = max(0, keyboardServer.remainingStandbySeconds) / 60
-            let secs = max(0, keyboardServer.remainingStandbySeconds) % 60
-            let clock = String(format: "%d:%02d", mins, secs)
-            AdaptiveRow(spacing: DesignTokens.Spacing.sm) {
-                HStack(alignment: .top, spacing: DesignTokens.Spacing.sm) {
-                    Image(systemName: "keyboard.badge.ellipsis")
-                        .foregroundStyle(DesignTokens.Colors.accentTeal)
-                    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-                        Text(L10n.tr("keyboard.banner.title", clock))
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(DesignTokens.Colors.inkPrimary)
-                        Text(L10n.tr("keyboard.banner.subtitle"))
-                            .font(.caption)
-                            .foregroundStyle(DesignTokens.Colors.inkSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                Spacer(minLength: 0)
-                Button(L10n.tr("keyboard.banner.stop")) {
-                    Task { await keyboardServer.disarmSession() }
-                }
-                .font(.footnote.weight(.semibold))
-                .buttonStyle(.bordered)
-                .frame(minHeight: DesignTokens.Target.touch)
-            }
-            .padding(DesignTokens.Spacing.md)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                DesignTokens.Colors.accentTeal.opacity(DesignTokens.Opacity.subtleFill),
-                in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
-                    .stroke(DesignTokens.Colors.accentTeal.opacity(DesignTokens.Opacity.borderAccent), lineWidth: 1)
-            )
-        } else if case .error(let message) = controller.phase {
+        if case .error(let message) = controller.phase {
             VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
                 HStack(alignment: .top, spacing: DesignTokens.Spacing.sm) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -382,6 +348,42 @@ struct DictateView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
                     .stroke(DesignTokens.Colors.border, lineWidth: 1)
+            )
+        } else if keyboardServer.isArmed {
+            let mins = max(0, keyboardServer.remainingStandbySeconds) / 60
+            let secs = max(0, keyboardServer.remainingStandbySeconds) % 60
+            let clock = String(format: "%d:%02d", mins, secs)
+            AdaptiveRow(spacing: DesignTokens.Spacing.sm) {
+                HStack(alignment: .top, spacing: DesignTokens.Spacing.sm) {
+                    Image(systemName: "keyboard.badge.ellipsis")
+                        .foregroundStyle(DesignTokens.Colors.accentTeal)
+                    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+                        Text(L10n.tr("keyboard.banner.title", clock))
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(DesignTokens.Colors.inkPrimary)
+                        Text(L10n.tr("keyboard.banner.subtitle"))
+                            .font(.caption)
+                            .foregroundStyle(DesignTokens.Colors.inkSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 0)
+                Button(L10n.tr("keyboard.banner.stop")) {
+                    Task { await keyboardServer.disarmSession() }
+                }
+                .font(.footnote.weight(.semibold))
+                .buttonStyle(.bordered)
+                .frame(minHeight: DesignTokens.Target.touch)
+            }
+            .padding(DesignTokens.Spacing.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                DesignTokens.Colors.accentTeal.opacity(DesignTokens.Opacity.subtleFill),
+                in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+                    .stroke(DesignTokens.Colors.accentTeal.opacity(DesignTokens.Opacity.borderAccent), lineWidth: 1)
             )
         }
     }

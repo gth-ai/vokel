@@ -178,6 +178,13 @@ struct SettingsView: View {
                                 .buttonStyle(.bordered)
                             }
                         }
+
+                        if let kbErr = keyboardServer.lastErrorMessage, !kbErr.isEmpty {
+                            Text(kbErr)
+                                .font(.caption)
+                                .foregroundStyle(DesignTokens.Colors.recordingText)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     .padding(.vertical, DesignTokens.Spacing.xs)
                 } header: {

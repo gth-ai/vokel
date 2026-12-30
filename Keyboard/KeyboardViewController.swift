@@ -1,26 +1,53 @@
+import Observation
 import SwiftUI
 import UIKit
 
+/// Observable UI state bridged cleanly from `UIInputViewController` into SwiftUI without recreating the root view.
+@MainActor
+@Observable
+final class KeyboardDocumentState {
+    var isSecureField = false
+    var returnKeyTitle = KeyboardL10n.tr("kb.key.return")
+    var canUndoInsertion = false
+    var showsNextKeyboardButton = false
+    var isLandscape = false
+    var openAppFailed = false
+}
+
+/// Weak reference holder so SwiftUI closures / async `openURL` callbacks can never dereference a deallocated controller.
+@MainActor
+private final class WeakKeyboardControllerBox {
+    weak var controller: KeyboardViewController?
+    init(_ controller: KeyboardViewController) { self.controller = controller }
+}
+
 final class KeyboardViewController: UIInputViewController {
     private let bridgeClient = KeyboardBridgeClient()
+    private let documentState = KeyboardDocumentState()
     private var hostingController: UIHostingController<VokelKeyboardRootView>?
-    private var lastInsertedCharCount: Int = 0
-    private var backspaceRepeatTimer: Timer?
-    private var isSecureFieldState = false
-    private var returnKeyLabelState = KeyboardL10n.tr("kb.key.return")
+    private var heightConstraint: NSLayoutConstraint?
+
+    private var isKeyboardVisible = false
+    private var activeOwnedDictationID: String?
+    private var dictationStartDocumentID: UUID?
+    private var lastInsertedText: String?
+    private var lastInsertedDocumentID: UUID?
+    private var lastInsertionGraceUntil: Date?
+    private var backspaceTask: Task<Void, Never>?
 
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        bridgeClient.onInsertText = { [weak self] text in
-            self?.insertDictatedText(text)
+        bridgeClient.onDeliverFinalText = { [weak self] rawText, finalDictationID in
+            self?.handleDeliveredFinalText(rawText, finalDictationID: finalDictationID)
         }
 
         refreshDocumentTraits()
 
         let root = VokelKeyboardRootView(
             client: bridgeClient,
-            stateProvider: self
+            documentState: documentState,
+            controllerBox: WeakKeyboardControllerBox(self)
         )
         let host = UIHostingController(rootView: root)
         host.view.backgroundColor = .clear
@@ -35,35 +62,105 @@ final class KeyboardViewController: UIInputViewController {
         ])
         host.didMove(toParent: self)
         self.hostingController = host
+
+        let hc = view.heightAnchor.constraint(equalToConstant: DesignTokens.Keyboard.portraitHeight)
+        hc.priority = .defaultHigh
+        hc.isActive = true
+        self.heightConstraint = hc
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        isKeyboardVisible = true
+        documentState.openAppFailed = false
         refreshDocumentTraits()
+        updateAdaptiveHeight()
         bridgeClient.startMonitoring(hasFullAccess: hasFullAccess)
-        updateRootView()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        isKeyboardVisible = false
         stopBackspaceRepeat()
+        let owned = activeOwnedDictationID
+        activeOwnedDictationID = nil
+        dictationStartDocumentID = nil
+        bridgeClient.cancelDictationOnDisappear(dictationID: owned)
         bridgeClient.stopMonitoring()
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        updateAdaptiveHeight()
+    }
+
+    override func selectionDidChange(_ textInput: UITextInput?) {
+        super.selectionDidChange(textInput)
+        if let grace = lastInsertionGraceUntil, Date() <= grace {
+            refreshUndoAvailability()
+        } else {
+            invalidateUndoState()
+        }
     }
 
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
+        let inGrace = lastInsertionGraceUntil.map { Date() <= $0 } ?? false
+        if !inGrace && !undoContextMatchesCurrentCursor() {
+            invalidateUndoState()
+        }
         refreshDocumentTraits()
-        updateRootView()
+        if (textDocumentProxy.documentContextBeforeInput ?? "").isEmpty {
+            stopBackspaceRepeat()
+        }
     }
 
-    var isSecureField: Bool { isSecureFieldState }
-    var returnKeyTitle: String { returnKeyLabelState }
-    var canUndoInsertion: Bool { lastInsertedCharCount > 0 }
-    var showsNextKeyboardButton: Bool { needsInputModeSwitchKey || true }
+    private func updateAdaptiveHeight() {
+        let width = view.bounds.width
+        let landscape = width > 500 && UIDevice.current.userInterfaceIdiom == .phone
+        if documentState.isLandscape != landscape {
+            documentState.isLandscape = landscape
+        }
+        let targetHeight = landscape ? DesignTokens.Keyboard.landscapeHeight : DesignTokens.Keyboard.portraitHeight
+        if heightConstraint?.constant != targetHeight {
+            heightConstraint?.constant = targetHeight
+        }
+    }
 
     private func refreshDocumentTraits() {
-        isSecureFieldState = (textDocumentProxy.isSecureTextEntry == true)
-        returnKeyLabelState = localizedReturnKeyLabel(for: textDocumentProxy.returnKeyType)
+        documentState.isSecureField = (textDocumentProxy.isSecureTextEntry == true)
+        documentState.returnKeyTitle = localizedReturnKeyLabel(for: textDocumentProxy.returnKeyType)
+        documentState.showsNextKeyboardButton = needsInputModeSwitchKey
+        refreshUndoAvailability()
+    }
+
+    private func invalidateUndoState() {
+        lastInsertedText = nil
+        lastInsertedDocumentID = nil
+        lastInsertionGraceUntil = nil
+        documentState.canUndoInsertion = false
+    }
+
+    private func undoContextMatchesCurrentCursor() -> Bool {
+        guard let inserted = lastInsertedText, !inserted.isEmpty,
+              let docID = lastInsertedDocumentID,
+              textDocumentProxy.documentIdentifier == docID else {
+            return false
+        }
+        // Never allow Undo when text is selected (first deleteBackward would wipe the user's selection!).
+        if let selected = textDocumentProxy.selectedText, !selected.isEmpty {
+            return false
+        }
+        // Strict exact suffix match guarantees Undo can never over-delete pre-existing text if host truncated insertion.
+        guard let before = textDocumentProxy.documentContextBeforeInput,
+              before.hasSuffix(inserted) else {
+            return false
+        }
+        return true
+    }
+
+    private func refreshUndoAvailability() {
+        documentState.canUndoInsertion = undoContextMatchesCurrentCursor()
     }
 
     private func localizedReturnKeyLabel(for type: UIReturnKeyType?) -> String {
@@ -77,21 +174,31 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private func updateRootView() {
-        hostingController?.rootView = VokelKeyboardRootView(
-            client: bridgeClient,
-            stateProvider: self
-        )
+    /// Mint a fresh one-time Keychain nonce whenever requesting `vokel://keyboard-arm` so external links cannot arm the mic.
+    func makeArmHostAppURL() -> URL? {
+        guard hasFullAccess else {
+            return URL(string: "vokel://keyboard-setup")
+        }
+        let nonce = VokelSharedKeychain.issueArmNonce()
+        var comps = URLComponents()
+        comps.scheme = "vokel"
+        comps.host = "keyboard-arm"
+        comps.queryItems = [URLQueryItem(name: "nonce", value: nonce)]
+        return comps.url
     }
 
-    var armHostAppURL: URL? {
-        let action = hasFullAccess ? "keyboard-arm" : "keyboard-setup"
-        return URL(string: "vokel://\(action)")
-    }
-
-    func openHostAppFallback() {
-        guard let url = armHostAppURL else { return }
-        extensionContext?.open(url, completionHandler: nil)
+    func openHostAppFallback(url: URL) {
+        guard let ctx = extensionContext else {
+            documentState.openAppFailed = true
+            return
+        }
+        ctx.open(url) { [weak self] success in
+            Task { @MainActor [weak self] in
+                if !success {
+                    self?.documentState.openAppFailed = true
+                }
+            }
+        }
     }
 
     func switchToNextKeyboard() {
@@ -99,36 +206,77 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     func startDictation(onNeedsArm: @escaping @MainActor () -> Void) {
-        let beforeCursor = textDocumentProxy.documentContextBeforeInput
+        let dictationID = UUID().uuidString
+        activeOwnedDictationID = dictationID
+        dictationStartDocumentID = textDocumentProxy.documentIdentifier
+        documentState.openAppFailed = false
+
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let started = await self.bridgeClient.startDictation(beforeCursor: beforeCursor)
-            if !started && self.bridgeClient.connectionState == .cold {
-                onNeedsArm()
+            let started = await self.bridgeClient.startDictation(dictationID: dictationID)
+            if !started {
+                if self.activeOwnedDictationID == dictationID {
+                    self.activeOwnedDictationID = nil
+                    self.dictationStartDocumentID = nil
+                }
+                if self.bridgeClient.connectionState == .cold {
+                    onNeedsArm()
+                }
             }
         }
     }
 
     func stopDictation() {
+        let owned = activeOwnedDictationID
         Task { @MainActor [weak self] in
-            await self?.bridgeClient.stopDictationAndInsert()
+            await self?.bridgeClient.stopDictationAndInsert(dictationID: owned)
         }
     }
 
     func cancelDictation() {
+        let owned = activeOwnedDictationID
+        activeOwnedDictationID = nil
+        dictationStartDocumentID = nil
         Task { @MainActor [weak self] in
-            await self?.bridgeClient.cancelDictation()
+            await self?.bridgeClient.cancelDictation(dictationID: owned)
         }
     }
 
     func disarmSession() {
+        activeOwnedDictationID = nil
+        dictationStartDocumentID = nil
         Task { @MainActor [weak self] in
             await self?.bridgeClient.disarmStandby()
         }
     }
 
+    private func handleDeliveredFinalText(_ rawText: String, finalDictationID: String?) {
+        defer {
+            activeOwnedDictationID = nil
+            dictationStartDocumentID = nil
+        }
+
+        // Strict cross-chat guard: only auto-insert if THIS keyboard instance owns the dictation,
+        // is still visible, is not in a password field, and is still focused on the exact same document!
+        guard isKeyboardVisible,
+              !documentState.isSecureField,
+              let ownedID = activeOwnedDictationID,
+              ownedID == finalDictationID,
+              dictationStartDocumentID == textDocumentProxy.documentIdentifier else {
+            bridgeClient.storeUninsertedFallbackText(rawText)
+            return
+        }
+
+        let formatted = KeyboardTextFormatter.formatForInsertion(
+            beforeCursor: textDocumentProxy.documentContextBeforeInput,
+            text: rawText
+        )
+        insertDictatedText(formatted)
+    }
+
     func insertSavedLastDictation() {
-        let raw = bridgeClient.lastSavedText
+        guard !documentState.isSecureField else { return }
+        let raw = bridgeClient.validLastSavedText
         guard !raw.isEmpty else { return }
         let formatted = KeyboardTextFormatter.formatForInsertion(
             beforeCursor: textDocumentProxy.documentContextBeforeInput,
@@ -139,68 +287,85 @@ final class KeyboardViewController: UIInputViewController {
 
     private func insertDictatedText(_ text: String) {
         guard !text.isEmpty else { return }
+        lastInsertionGraceUntil = Date().addingTimeInterval(0.25)
         textDocumentProxy.insertText(text)
-        lastInsertedCharCount = text.count
-        updateRootView()
+        lastInsertedText = text
+        lastInsertedDocumentID = textDocumentProxy.documentIdentifier
+        documentState.canUndoInsertion = true
     }
 
     func undoLastInsertion() {
-        guard lastInsertedCharCount > 0 else { return }
-        for _ in 0..<lastInsertedCharCount {
+        guard let inserted = lastInsertedText, !inserted.isEmpty,
+              undoContextMatchesCurrentCursor() else {
+            invalidateUndoState()
+            return
+        }
+        for _ in 0..<inserted.count {
             textDocumentProxy.deleteBackward()
         }
-        lastInsertedCharCount = 0
-        updateRootView()
+        invalidateUndoState()
     }
 
     func insertSpace() {
-        lastInsertedCharCount = 0
+        invalidateUndoState()
         textDocumentProxy.insertText(" ")
-        updateRootView()
     }
 
     func insertReturn() {
-        lastInsertedCharCount = 0
+        invalidateUndoState()
         textDocumentProxy.insertText("\n")
-        updateRootView()
     }
 
     func deleteBackwardOnce() {
-        lastInsertedCharCount = max(0, lastInsertedCharCount - 1)
+        invalidateUndoState()
         textDocumentProxy.deleteBackward()
-        updateRootView()
     }
 
     func startBackspaceRepeat() {
         stopBackspaceRepeat()
-        backspaceRepeatTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.backspaceRepeatTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
-                    Task { @MainActor [weak self] in
-                        self?.deleteBackwardOnce()
-                    }
-                }
+        backspaceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(360))
+            while !Task.isCancelled {
+                guard let self, self.isKeyboardVisible else { break }
+                self.deleteBackwardOnce()
+                try? await Task.sleep(for: .milliseconds(75))
             }
         }
     }
 
     func stopBackspaceRepeat() {
-        backspaceRepeatTimer?.invalidate()
-        backspaceRepeatTimer = nil
+        backspaceTask?.cancel()
+        backspaceTask = nil
     }
 }
 
 private struct VokelKeyboardRootView: View {
     @Bindable var client: KeyboardBridgeClient
-    unowned let stateProvider: KeyboardViewController
+    @Bindable var documentState: KeyboardDocumentState
+    let controllerBox: WeakKeyboardControllerBox
     @Environment(\.openURL) private var openURL
 
+    private var resolvedColorScheme: ColorScheme? {
+        switch client.themeMode {
+        case "light": return .light
+        case "system": return nil
+        default: return .dark
+        }
+    }
+
     private func triggerOpenHostApp() {
-        guard let url = stateProvider.armHostAppURL else { return }
+        documentState.openAppFailed = false
+        guard let controller = controllerBox.controller,
+              let url = controller.makeArmHostAppURL() else {
+            documentState.openAppFailed = true
+            return
+        }
+        let weakBox = controllerBox
         openURL(url) { accepted in
             if !accepted {
-                stateProvider.openHostAppFallback()
+                Task { @MainActor in
+                    weakBox.controller?.openHostAppFallback(url: url)
+                }
             }
         }
     }
@@ -208,25 +373,22 @@ private struct VokelKeyboardRootView: View {
     var body: some View {
         VokelKeyboardView(
             client: client,
-            isSecureField: stateProvider.isSecureField,
-            returnKeyTitle: stateProvider.returnKeyTitle,
-            canUndoInsertion: stateProvider.canUndoInsertion,
-            hasNextKeyboardButton: stateProvider.showsNextKeyboardButton,
+            documentState: documentState,
             onOpenHostAppToArm: { triggerOpenHostApp() },
-            onNextKeyboard: { stateProvider.switchToNextKeyboard() },
-            onInsertSavedLast: { stateProvider.insertSavedLastDictation() },
-            onUndoInsertion: { stateProvider.undoLastInsertion() },
-            onSpace: { stateProvider.insertSpace() },
-            onBackspaceTap: { stateProvider.deleteBackwardOnce() },
-            onBackspaceHoldStart: { stateProvider.startBackspaceRepeat() },
-            onBackspaceHoldEnd: { stateProvider.stopBackspaceRepeat() },
-            onReturn: { stateProvider.insertReturn() },
-            onStartDictation: { stateProvider.startDictation(onNeedsArm: { triggerOpenHostApp() }) },
-            onStopDictation: { stateProvider.stopDictation() },
-            onCancelDictation: { stateProvider.cancelDictation() },
-            onDisarm: { stateProvider.disarmSession() }
+            onNextKeyboard: { controllerBox.controller?.switchToNextKeyboard() },
+            onInsertSavedLast: { controllerBox.controller?.insertSavedLastDictation() },
+            onUndoInsertion: { controllerBox.controller?.undoLastInsertion() },
+            onSpace: { controllerBox.controller?.insertSpace() },
+            onBackspaceTap: { controllerBox.controller?.deleteBackwardOnce() },
+            onBackspaceHoldStart: { controllerBox.controller?.startBackspaceRepeat() },
+            onBackspaceHoldEnd: { controllerBox.controller?.stopBackspaceRepeat() },
+            onReturn: { controllerBox.controller?.insertReturn() },
+            onStartDictation: { controllerBox.controller?.startDictation(onNeedsArm: { triggerOpenHostApp() }) },
+            onStopDictation: { controllerBox.controller?.stopDictation() },
+            onCancelDictation: { controllerBox.controller?.cancelDictation() },
+            onDisarm: { controllerBox.controller?.disarmSession() }
         )
         .tint(DesignTokens.Colors.accent)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(resolvedColorScheme)
     }
 }

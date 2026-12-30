@@ -1,4 +1,5 @@
 import AVFoundation
+import Network
 import XCTest
 @testable import Vokel
 
@@ -1360,7 +1361,7 @@ final class VokelCoreTests: XCTestCase {
 
     // MARK: - VokelKeyboard Bridge, Cursor Formatter & Loopback Auth
 
-    func testKeyboardTextFormatterHandlesCursorSpacingCapitalizationAndElisions() {
+    func testKeyboardTextFormatterHandlesCursorSpacingCapitalizationInlineAndTTL() {
         XCTAssertEqual(KeyboardTextFormatter.formatForInsertion(beforeCursor: nil, text: "bonjour tout le monde"), "Bonjour tout le monde")
         XCTAssertEqual(KeyboardTextFormatter.formatForInsertion(beforeCursor: "", text: "hello world"), "Hello world")
         XCTAssertEqual(KeyboardTextFormatter.formatForInsertion(beforeCursor: "Première ligne.\n", text: "deuxième ligne"), "Deuxième ligne")
@@ -1372,6 +1373,34 @@ final class VokelCoreTests: XCTestCase {
         XCTAssertEqual(KeyboardTextFormatter.formatForInsertion(beforeCursor: "l’", text: "application est prête"), "application est prête")
         XCTAssertEqual(KeyboardTextFormatter.formatForInsertion(beforeCursor: "Texte", text: "   "), "")
 
+        // Inline flattening prevents multi-sentence paragraphs (\n\n) from breaking chat bubbles or clipping preview
+        XCTAssertEqual(KeyboardTextFormatter.inline("Première phrase.\n\nDeuxième phrase.\n  Troisième."), "Première phrase. Deuxième phrase. Troisième.")
+        XCTAssertEqual(KeyboardTextFormatter.formatForInsertion(beforeCursor: "Salut.", text: "Première.\n\nDeuxième."), " Première. Deuxième.")
+
+        // Same-language translation normalization prevents FR -> FR
+        XCTAssertEqual(KeyboardTextFormatter.normalizedTranslationTarget(sourceCode: "fr", targetCode: "fr"), "off")
+        XCTAssertEqual(KeyboardTextFormatter.normalizedTranslationTarget(sourceCode: "FR", targetCode: "fr"), "off")
+        XCTAssertEqual(KeyboardTextFormatter.normalizedTranslationTarget(sourceCode: "auto", targetCode: "fr"), "fr")
+        XCTAssertEqual(KeyboardTextFormatter.normalizedTranslationTarget(sourceCode: "fr", targetCode: "en"), "en")
+        XCTAssertEqual(KeyboardTextFormatter.normalizedTranslationTarget(sourceCode: "es", targetCode: "off"), "off")
+
+        // 15-minute retention TTL for Shared Keychain lastText
+        let now = Date().timeIntervalSince1970
+        let fresh = KeyboardSharedSession(port: 0, token: "", armedUntilEpoch: 0, lastText: "Bonjour", lastTextUpdatedAt: now - 60, themeMode: "dark")
+        let expired = KeyboardSharedSession(port: 0, token: "", armedUntilEpoch: 0, lastText: "Secret ancien", lastTextUpdatedAt: now - 16 * 60, themeMode: "dark")
+        XCTAssertEqual(fresh.freshLastText, "Bonjour")
+        XCTAssertEqual(expired.freshLastText, "")
+
+        // One-time deep-link arming nonce prevents untrusted external links from arming mic and blocks replay
+        let nonce = VokelSharedKeychain.issueArmNonce()
+        XCTAssertEqual(nonce.count, 64)
+        XCTAssertFalse(VokelSharedKeychain.consumeValidArmNonce(nil))
+        XCTAssertFalse(VokelSharedKeychain.consumeValidArmNonce("wrong-nonce"))
+        // Wrong attempt burned the ticket -> issuing a fresh one succeeds exactly once
+        let freshNonce = VokelSharedKeychain.issueArmNonce()
+        XCTAssertTrue(VokelSharedKeychain.consumeValidArmNonce(freshNonce))
+        XCTAssertFalse(VokelSharedKeychain.consumeValidArmNonce(freshNonce), "Arming nonce must be strictly single-use")
+
         XCTAssertTrue(KeyboardBridgeAuth.matches(expected: "abc123", provided: "abc123"))
         XCTAssertFalse(KeyboardBridgeAuth.matches(expected: "abc123", provided: "abc124"))
         XCTAssertFalse(KeyboardBridgeAuth.matches(expected: "abc123", provided: "abc12"))
@@ -1379,17 +1408,92 @@ final class VokelCoreTests: XCTestCase {
         XCTAssertFalse(KeyboardBridgeAuth.matches(expected: "", provided: ""))
     }
 
+    private func sendRawLoopbackHTTP(port: UInt16, rawRequest: String) async throws -> String {
+        let endpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port)!)
+        let conn = NWConnection(to: endpoint, using: .tcp)
+        let queue = DispatchQueue(label: "ca.gth.vokel.tests.rawhttp")
+
+        return try await withCheckedThrowingContinuation { continuation in
+            final class Box: @unchecked Sendable {
+                private let lock = NSLock()
+                private var done = false
+                func finish(_ block: () -> Void) {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    guard !done else { return }
+                    done = true
+                    block()
+                }
+            }
+            let box = Box()
+            conn.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    conn.send(content: Data(rawRequest.utf8), completion: .contentProcessed { sendErr in
+                        if let sendErr {
+                            box.finish {
+                                conn.cancel()
+                                continuation.resume(throwing: sendErr)
+                            }
+                            return
+                        }
+                        conn.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, recvErr in
+                            box.finish {
+                                conn.cancel()
+                                if let recvErr {
+                                    continuation.resume(throwing: recvErr)
+                                } else {
+                                    continuation.resume(returning: String(data: data ?? Data(), encoding: .utf8) ?? "")
+                                }
+                            }
+                        }
+                    })
+                case .failed(let err):
+                    box.finish {
+                        conn.cancel()
+                        continuation.resume(throwing: err)
+                    }
+                default:
+                    break
+                }
+            }
+            conn.start(queue: queue)
+        }
+    }
+
     @MainActor
-    func testKeyboardSessionServerLoopbackEnforcesAuthAndServesStateAndConfig() async throws {
+    func testKeyboardSessionServerLoopbackEnforcesAuthRejectsMalformedFramingAndNormalizesConfig() async throws {
         let server = KeyboardSessionServer()
         let armed = await server.armSession(startAudioStandby: false)
         XCTAssertTrue(armed)
-        defer { Task { await server.disarmSession() } }
+        defer {
+            if server.isArmed {
+                Task { await server.disarmSession() }
+            }
+        }
 
         let port = server.currentPort
         let token = server.currentAuthToken
         XCTAssertGreaterThan(port, 0)
         XCTAssertEqual(token.count, 64)
+
+        // Idempotent re-arm keeps the same loopback listener intact
+        let rearmed = await server.armSession(startAudioStandby: false)
+        XCTAssertTrue(rearmed)
+        XCTAssertEqual(server.currentPort, port)
+
+        // P0 framing security: negative & oversized Content-Length must return 400 Bad Request without crashing server
+        let negResp = try await sendRawLoopbackHTTP(
+            port: port,
+            rawRequest: "POST /config HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Vokel-Token: \(token)\r\nContent-Length: -5\r\n\r\n"
+        )
+        XCTAssertTrue(negResp.hasPrefix("HTTP/1.1 400"), "Expected 400 Bad Request for negative Content-Length, got: \(negResp)")
+
+        let hugeResp = try await sendRawLoopbackHTTP(
+            port: port,
+            rawRequest: "POST /config HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Vokel-Token: \(token)\r\nContent-Length: 9999999\r\n\r\n"
+        )
+        XCTAssertTrue(hugeResp.hasPrefix("HTTP/1.1 400"), "Expected 400 Bad Request for oversized Content-Length, got: \(hugeResp)")
 
         let stateURL = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/state"))
         let configURL = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/config"))
@@ -1404,22 +1508,19 @@ final class VokelCoreTests: XCTestCase {
         let (_, badResp) = try await URLSession.shared.data(for: badReq)
         XCTAssertEqual((badResp as? HTTPURLResponse)?.statusCode, 401)
 
-        // 3. Valid token GET /state -> 200 OK & armed
+        // 3. Valid token GET /state -> 200 OK & armed with monotonic stateRevision
         var okReq = URLRequest(url: stateURL)
         okReq.setValue(token, forHTTPHeaderField: "X-Vokel-Token")
         let (okData, okResp) = try await URLSession.shared.data(for: okReq)
         XCTAssertEqual((okResp as? HTTPURLResponse)?.statusCode, 200)
         let state = try JSONDecoder().decode(KeyboardBridgeState.self, from: okData)
         XCTAssertEqual(state.status, .armed)
+        XCTAssertGreaterThan(state.stateRevision, 0)
         XCTAssertGreaterThan(state.remainingStandbySeconds, 0)
 
-        // 4. Valid token POST /config -> updates language & translation target
-        let prevLang = DictationController.shared.selectedLanguage
-        let prevTarget = DictationController.shared.translationTarget
-        defer {
-            DictationController.shared.selectedLanguage = prevLang
-            DictationController.shared.translationTarget = prevTarget
-        }
+        // 4. Valid token POST /config -> updates keyboard session WITHOUT mutating DictationController host state
+        let hostLangBefore = DictationController.shared.selectedLanguage
+        let hostTargetBefore = DictationController.shared.translationTarget
 
         var cfgReq = URLRequest(url: configURL)
         cfgReq.httpMethod = "POST"
@@ -1431,8 +1532,20 @@ final class VokelCoreTests: XCTestCase {
         let updated = try JSONDecoder().decode(KeyboardBridgeState.self, from: cfgData)
         XCTAssertEqual(updated.languageCode, "es")
         XCTAssertEqual(updated.translationTargetCode, "en")
+        XCTAssertGreaterThan(updated.stateRevision, state.stateRevision)
+        XCTAssertEqual(DictationController.shared.selectedLanguage, hostLangBefore)
+        XCTAssertEqual(DictationController.shared.translationTarget, hostTargetBefore)
 
-        // 5. Disarm cleanly shuts down listener
+        // 5. Same-language config (FR -> FR) automatically normalizes translation target to "off"
+        cfgReq.httpBody = try JSONEncoder().encode(KeyboardConfigRequest(languageCode: "fr", translationTargetCode: "fr"))
+        let (sameData, sameResp) = try await URLSession.shared.data(for: cfgReq)
+        XCTAssertEqual((sameResp as? HTTPURLResponse)?.statusCode, 200)
+        let sameState = try JSONDecoder().decode(KeyboardBridgeState.self, from: sameData)
+        XCTAssertEqual(sameState.languageCode, "fr")
+        XCTAssertEqual(sameState.translationTargetCode, "off")
+        XCTAssertGreaterThan(sameState.stateRevision, updated.stateRevision)
+
+        // 6. Disarm cleanly shuts down listener
         await server.disarmSession()
         XCTAssertFalse(server.isArmed)
         XCTAssertEqual(server.currentPort, 0)

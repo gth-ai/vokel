@@ -273,6 +273,7 @@ struct RecordDetailView: View {
                 controller.speechReadout.stop()
                 meetingController.cancelReportGeneration(for: record.id)
                 controller.history.delete(id: record.id)
+                KeyboardSessionServer.shared.clearSharedLastText()
                 if controller.activeRecordID == record.id {
                     controller.startNewDictationSession()
                 }

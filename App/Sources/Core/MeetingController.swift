@@ -325,7 +325,7 @@ final class MeetingController {
         }
         dictation.playback.stop()
         dictation.speechReadout.stop()
-        if KeyboardSessionServer.shared.isArmed {
+        if KeyboardSessionServer.shared.isActiveOrArming {
             await KeyboardSessionServer.shared.disarmSession()
         }
 

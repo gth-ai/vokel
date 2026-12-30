@@ -33,6 +33,17 @@ enum DesignTokens {
         static let minAccessibilitySplitHeight: CGFloat = 320
     }
 
+    enum Keyboard {
+        static let portraitHeight: CGFloat = 268
+        static let landscapeHeight: CGFloat = 196
+        static let pillVisualHeight: CGFloat = 30
+        static let micDiameter: CGFloat = 64
+        static let landscapeMicDiameter: CGFloat = 54
+        static let previewMinHeight: CGFloat = 88
+        static let waveformMaxHeight: CGFloat = 26
+        static let returnMinWidth: CGFloat = 68
+    }
+
     enum Opacity {
         static let subtleFill: Double = 0.12
         static let paneTint: Double = 0.65

@@ -206,6 +206,88 @@
         }
       }
     },
+    "kb.a11y.spoken_language": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gesprochene Sprache: %@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spoken language: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Idioma hablado: %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Langue parlée : %@"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lingua parlata: %@"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Idioma falado: %@"
+          }
+        }
+      }
+    },
+    "kb.a11y.target_language": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Übersetzungsziel: %@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Translation target: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Idioma de traducción: %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Langue de traduction : %@"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lingua di traduzione: %@"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Idioma de tradução: %@"
+          }
+        }
+      }
+    },
     "kb.a11y.undo": {
       "extractionState": "manual",
       "localizations": {
@@ -284,6 +366,47 @@
           "stringUnit": {
             "state": "translated",
             "value": "Toque para ditar ou segure para falar"
+          }
+        }
+      }
+    },
+    "kb.checking.body": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verbindung zum lokalen TinyASR…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connecting to local TinyASR…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conectando con TinyASR local…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connexion à TinyASR en local…"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connessione a TinyASR in locale…"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conectando ao TinyASR local…"
           }
         }
       }
@@ -411,43 +534,125 @@
         }
       }
     },
+    "kb.cold.open_manual": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öffne Vokel manuell, um den lokalen Standby zu aktivieren."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Vokel manually to activate local standby."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abre Vokel manualmente para activar la espera local."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvrez Vokel manuellement pour activer la veille locale."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apri Vokel manualmente per attivare lo standby locale."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abra o Vokel manualmente para ativar a espera local."
+          }
+        }
+      }
+    },
+    "kb.error.timeout": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zeitüberschreitung bei der Transkription. Versuche es erneut."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transcription timed out. Try again."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se agotó el tiempo de transcripción. Inténtalo de nuevo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Délai de transcription dépassé. Réessayez."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tempo scaduto per la trascrizione. Riprova."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tempo esgotado na transcrição. Tente novamente."
+          }
+        }
+      }
+    },
     "kb.full_access.body": {
       "extractionState": "manual",
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Aktiviere Vollen Zugriff erlauben unter Einstellungen > Tastaturen > Vokel für die lokale Verbindung zu TinyASR."
+            "value": "Aktiviere Vollen Zugriff erlauben unter Einstellungen > Allgemein > Tastatur > Tastaturen > Vokel für die lokale Verbindung zu TinyASR."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Turn on Allow Full Access in iOS Settings > Keyboards > Vokel so the keyboard can reach local TinyASR on this device."
+            "value": "Turn on Allow Full Access in iOS Settings > General > Keyboard > Keyboards > Vokel so the keyboard can reach local TinyASR on this device."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Activa Permitir acceso completo en Ajustes > Teclados > Vokel para conectar el teclado con TinyASR local."
+            "value": "Activa Permitir acceso completo en Ajustes > General > Teclado > Teclados > Vokel para conectar el teclado con TinyASR local."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Activez « Autoriser l'accès complet » dans Réglages > Claviers > Vokel pour relier le clavier à TinyASR en local sur cet appareil."
+            "value": "Activez « Autoriser l'accès complet » dans Réglages > Général > Clavier > Claviers > Vokel pour relier le clavier à TinyASR en local sur cet appareil."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Attiva Consenti accesso completo in Impostazioni > Tastiere > Vokel per collegare la tastiera a TinyASR locale."
+            "value": "Attiva Consenti accesso completo in Impostazioni > Generali > Tastiera > Tastiere > Vokel per collegare la tastiera a TinyASR locale."
           }
         },
         "pt": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ative Permitir Acesso Total em Ajustes > Teclados > Vokel para conectar o teclado ao TinyASR local."
+            "value": "Ative Permitir Acesso Total em Ajustes > Geral > Teclado > Teclados > Vokel para conectar o teclado ao TinyASR local."
           }
         }
       }
@@ -489,6 +694,47 @@
           "stringUnit": {
             "state": "translated",
             "value": "Abrir Vokel"
+          }
+        }
+      }
+    },
+    "kb.insert_last_button": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Letztes einfügen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Insert last"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Insertar último"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Insérer dernier"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inserisci ultimo"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inserir último"
           }
         }
       }
@@ -575,6 +821,47 @@
         }
       }
     },
+    "kb.preview.back_to_live": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Directo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Direct"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diretta"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ao vivo"
+          }
+        }
+      }
+    },
     "kb.recording.insert": {
       "extractionState": "manual",
       "localizations": {
@@ -653,6 +940,47 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ouvindo…"
+          }
+        }
+      }
+    },
+    "kb.recording.release_to_insert": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zum Einfügen loslassen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Release to insert"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suelta para insertar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Relâcher pour insérer"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rilascia per inserire"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solte para inserir"
           }
         }
       }
@@ -985,6 +1313,47 @@
         }
       }
     },
+    "kb.status.connecting": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VERBINDET"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CONNECTING"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CONECTANDO"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CONNEXION"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CONNESSIONE"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CONECTANDO"
+          }
+        }
+      }
+    },
     "kb.status.finishing": {
       "extractionState": "manual",
       "localizations": {
@@ -1145,6 +1514,47 @@
           "stringUnit": {
             "state": "translated",
             "value": "ESPERA"
+          }
+        }
+      }
+    },
+    "kb.status.starting": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "STARTET"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "STARTING"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "INICIANDO"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DÉMARRAGE"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AVVIO"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "INICIANDO"
           }
         }
       }

@@ -39,6 +39,7 @@ final class AudioRecorder: @unchecked Sendable {
     private var paused = false
     private var standbyMode = false
     private var standbyCapturing = false
+    private var standbyCaptureGeneration: UInt64 = 0
     private var preferBuiltInMicCurrent = true
     private var retainInMemory = true
     private var diskWriter: DiskAudioStreamWriter?
@@ -52,6 +53,7 @@ final class AudioRecorder: @unchecked Sendable {
 
     var onLevelUpdate: (@Sendable (Float) -> Void)?
     var onSamplesChunk: (@Sendable ([Float]) -> Void)?
+    var onStandbySamplesChunk: (@Sendable ([Float], UInt64) -> Void)?
     var onInterruption: (@Sendable () -> Void)?
     var onInterruptionEnded: (@Sendable (Bool) -> Void)?
     var onCaptureFailure: (@Sendable (String) -> Void)?
@@ -66,7 +68,7 @@ final class AudioRecorder: @unchecked Sendable {
 
     var isStandbyActive: Bool {
         lock.lock()
-        let active = running && standbyMode
+        let active = running && standbyMode && !paused && engine.isRunning
         lock.unlock()
         return active
     }
@@ -175,29 +177,44 @@ final class AudioRecorder: @unchecked Sendable {
         }
     }
 
-    func beginStandbyCapture() {
+    @discardableResult
+    func beginStandbyCapture() -> UInt64 {
         lock.lock()
+        standbyCaptureGeneration &+= 1
+        let gen = standbyCaptureGeneration
         samples.removeAll(keepingCapacity: true)
         streamBuffer.removeAll(keepingCapacity: true)
         totalCapturedFrames = 0
         smoothedLevel = 0
         standbyCapturing = true
         lock.unlock()
+        return gen
     }
 
-    func endStandbyCapture() -> [Float] {
+    /// Ends active standby capture synchronously and returns BOTH all captured samples AND any
+    /// residual <160 ms streaming chunk so the caller can feed it synchronously before closing the stream.
+    func endStandbyCapture() -> (samples: [Float], trailingChunk: [Float]) {
         lock.lock()
         standbyCapturing = false
+        standbyCaptureGeneration &+= 1
         let remaining = streamBuffer
         streamBuffer.removeAll(keepingCapacity: true)
         let captured = samples
         samples.removeAll(keepingCapacity: true)
         smoothedLevel = 0
         lock.unlock()
-        if !remaining.isEmpty {
-            onSamplesChunk?(remaining)
-        }
-        return captured
+        return (captured, remaining)
+    }
+
+    /// Discards any in-progress standby capture immediately and releases sample memory.
+    func cancelStandbyCapture() {
+        lock.lock()
+        standbyCapturing = false
+        standbyCaptureGeneration &+= 1
+        streamBuffer.removeAll(keepingCapacity: false)
+        samples.removeAll(keepingCapacity: false)
+        smoothedLevel = 0
+        lock.unlock()
     }
 
     func stopStandby() async {
@@ -294,7 +311,7 @@ final class AudioRecorder: @unchecked Sendable {
     }
 
     private func startStandbySync(preferBuiltInMic: Bool) throws {
-        if running && standbyMode {
+        if running && standbyMode && !paused && engine.isRunning {
             return
         }
         if running {
@@ -477,7 +494,9 @@ final class AudioRecorder: @unchecked Sendable {
 
         // In warm keyboard standby (between dictations), keep the audio engine alive with near-zero CPU.
         lock.lock()
-        let isStandbyIdle = standbyMode && !standbyCapturing
+        let isStandby = standbyMode
+        let isStandbyIdle = isStandby && !standbyCapturing
+        let captureGen = standbyCaptureGeneration
         if isStandbyIdle {
             lastFrameTimestamp = CFAbsoluteTimeGetCurrent()
         }
@@ -516,6 +535,10 @@ final class AudioRecorder: @unchecked Sendable {
             var writerRef: DiskAudioStreamWriter?
 
             lock.lock()
+            if isStandby && (!standbyCapturing || standbyCaptureGeneration != captureGen) {
+                lock.unlock()
+                return
+            }
             totalCapturedFrames += Int64(n)
             lastFrameTimestamp = CFAbsoluteTimeGetCurrent()
             let bufPtr = UnsafeBufferPointer(start: ch, count: n)
@@ -540,7 +563,11 @@ final class AudioRecorder: @unchecked Sendable {
             }
             onLevelUpdate?(latest)
             if let chunk = chunkToEmit {
-                onSamplesChunk?(chunk)
+                if isStandby {
+                    onStandbySamplesChunk?(chunk, captureGen)
+                } else {
+                    onSamplesChunk?(chunk)
+                }
             }
         }
     }

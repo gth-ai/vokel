@@ -176,6 +176,7 @@ struct HistoryView: View {
                 controller.playback.stop()
                 controller.speechReadout.stop()
                 controller.history.clearAll()
+                KeyboardSessionServer.shared.clearSharedLastText()
                 controller.startNewDictationSession()
                 controller.refreshSavedAudioStorage()
                 selectedRecordID = nil
@@ -361,6 +362,7 @@ struct HistoryView: View {
         controller.speechReadout.stop()
         meetingController.cancelReportGeneration(for: record.id)
         controller.history.delete(id: record.id)
+        KeyboardSessionServer.shared.clearSharedLastText()
         if controller.activeRecordID == record.id {
             controller.startNewDictationSession()
         }
