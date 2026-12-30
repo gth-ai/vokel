@@ -148,7 +148,9 @@ actor AppleFoundationMeetingBackend: MeetingSummarizerBackend {
         let langName = DictationLanguage.displayName(forCode: languageCode)
         let instructions = """
         You write factual, neutral meeting notes strictly in \(langName).
+        The transcript may contain multiple spoken languages (for example French, English, or Spanish).
         Strict rules:
+        - Capture all facts, decisions, and actions across every spoken language, and write the output strictly in \(langName).
         - Never invent a fact, name, owner, or date.
         - Distinguish a mere idea from an actual decision made.
         - If an owner or due date was not stated, leave the field empty ("").
@@ -577,8 +579,15 @@ enum MeetingMarkdownExporter {
         lines.append("## \(L10n.tr("md.transcript"))")
         lines.append("")
         if let segments = record.segments, !segments.isEmpty {
+            let distinctLangs = Set(segments.compactMap { $0.languageCode?.lowercased() })
+            let showLangTag = distinctLangs.count > 1
             for seg in segments {
-                lines.append("**[\(DurationFormatter.clock(seg.timestamp))]** \(seg.text)")
+                let clock = DurationFormatter.clock(seg.timestamp)
+                if showLangTag, let code = seg.languageCode?.uppercased(), !code.isEmpty {
+                    lines.append("**[\(clock) · \(code)]** \(seg.text)")
+                } else {
+                    lines.append("**[\(clock)]** \(seg.text)")
+                }
                 lines.append("")
             }
         } else {

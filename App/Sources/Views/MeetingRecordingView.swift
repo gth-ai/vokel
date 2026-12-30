@@ -112,7 +112,17 @@ struct MeetingRecordingView: View {
             )
 
             HStack(spacing: DesignTokens.Spacing.sm) {
-                Text(DictationLanguage.displayName(forCode: meetingController.sessionLanguage.rawValue))
+                if meetingController.sessionLanguage == .auto {
+                    if let detected = meetingController.liveDetectedLanguage {
+                        Text(L10n.tr("meeting.active.multilingual_live", detected.uppercased()))
+                            .foregroundStyle(DesignTokens.Colors.accentTeal)
+                    } else {
+                        Text(meetingController.sessionCandidateLanguages.map(\.shortLabel).joined(separator: " / "))
+                            .foregroundStyle(DesignTokens.Colors.accentTeal)
+                    }
+                } else {
+                    Text(DictationLanguage.displayName(forCode: meetingController.sessionLanguage.rawValue))
+                }
                 Text("·")
                 Text(meetingController.markers.isEmpty
                      ? L10n.tr("meeting.active.runs_locked")
@@ -171,10 +181,16 @@ struct MeetingRecordingView: View {
                         } else {
                             ForEach(meetingController.segments) { segment in
                                 VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-                                    Text(DurationFormatter.clock(segment.timestamp))
-                                        .font(.caption.monospacedDigit().weight(.semibold))
-                                        .fontDesign(.monospaced)
-                                        .foregroundStyle(DesignTokens.Colors.accentTeal)
+                                    HStack(spacing: DesignTokens.Spacing.xs) {
+                                        Text(DurationFormatter.clock(segment.timestamp))
+                                        if meetingController.sessionLanguage == .auto,
+                                           let code = segment.languageCode?.uppercased(), !code.isEmpty {
+                                            Text("· \(code)")
+                                        }
+                                    }
+                                    .font(.caption.monospacedDigit().weight(.semibold))
+                                    .fontDesign(.monospaced)
+                                    .foregroundStyle(DesignTokens.Colors.accentTeal)
                                     Text(segment.text)
                                         .font(.body)
                                         .foregroundStyle(DesignTokens.Colors.inkPrimary)

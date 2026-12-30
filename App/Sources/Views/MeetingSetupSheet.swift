@@ -6,6 +6,7 @@ struct MeetingSetupSheet: View {
 
     @State private var title = ""
     @State private var language: DictationLanguage
+    @State private var candidateLanguages: [DictationLanguage]
     @State private var generateReport: Bool
     @State private var saveAudio: Bool
     @State private var isStarting = false
@@ -13,6 +14,7 @@ struct MeetingSetupSheet: View {
     init(meetingController: MeetingController) {
         self.meetingController = meetingController
         _language = State(initialValue: meetingController.preferredLanguage)
+        _candidateLanguages = State(initialValue: meetingController.meetingCandidateLanguages)
         _generateReport = State(initialValue: meetingController.generateReportByDefault)
         _saveAudio = State(initialValue: meetingController.saveAudioByDefault)
     }
@@ -21,17 +23,85 @@ struct MeetingSetupSheet: View {
         meetingController.reportAvailability(for: language)
     }
 
+    private func toggleCandidate(_ lang: DictationLanguage) {
+        if let idx = candidateLanguages.firstIndex(of: lang) {
+            guard candidateLanguages.count > 2 else { return }
+            candidateLanguages.remove(at: idx)
+        } else {
+            candidateLanguages.append(lang)
+        }
+    }
+
+    @ViewBuilder
+    private func candidateLanguageChip(_ lang: DictationLanguage) -> some View {
+        let isSelected = candidateLanguages.contains(lang)
+        let fg: Color = isSelected ? DesignTokens.Colors.accentTeal : DesignTokens.Colors.inkSecondary
+        let fill: Color = isSelected
+            ? DesignTokens.Colors.accentTeal.opacity(DesignTokens.Opacity.subtleFill)
+            : DesignTokens.Colors.surfaceSecondary
+        let stroke: Color = isSelected
+            ? DesignTokens.Colors.accentTeal.opacity(DesignTokens.Opacity.borderAccent)
+            : DesignTokens.Colors.border
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+
+        Button {
+            toggleCandidate(lang)
+        } label: {
+            HStack(spacing: DesignTokens.Spacing.xs) {
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .font(.caption2.weight(.bold))
+                }
+                Text(lang.shortLabel)
+                    .font(.subheadline.weight(.semibold))
+                    .fontDesign(.monospaced)
+            }
+            .foregroundStyle(fg)
+            .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.touch)
+            .background(fill, in: shape)
+            .overlay(shape.stroke(stroke, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(lang.displayName)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
     var body: some View {
         NavigationStack {
             Form {
-                Section(L10n.tr("meeting.setup.section_meeting")) {
+                Section {
                     TextField(L10n.tr("meeting.setup.title_placeholder"), text: $title)
                         .textInputAutocapitalization(.sentences)
 
                     Picker(L10n.tr("meeting.setup.spoken_language"), selection: $language) {
                         ForEach(DictationLanguage.meetingLanguages) { lang in
-                            Text(lang.displayName).tag(lang)
+                            Text(lang == .auto ? L10n.tr("meeting.setup.multilingual_auto") : lang.displayName)
+                                .tag(lang)
                         }
+                    }
+
+                    if language == .auto {
+                        VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+                            Text(L10n.tr("meeting.setup.multilingual_candidates"))
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(DesignTokens.Colors.inkSecondary)
+
+                            LazyVGrid(
+                                columns: [GridItem(.adaptive(minimum: 68), spacing: DesignTokens.Spacing.sm)],
+                                spacing: DesignTokens.Spacing.sm
+                            ) {
+                                ForEach(DictationLanguage.concreteLanguages) { lang in
+                                    candidateLanguageChip(lang)
+                                }
+                            }
+                        }
+                        .padding(.vertical, DesignTokens.Spacing.xs)
+                    }
+                } header: {
+                    Text(L10n.tr("meeting.setup.section_meeting"))
+                } footer: {
+                    if language == .auto {
+                        Text(L10n.tr("meeting.setup.multilingual_footer"))
                     }
                 }
                 .listRowBackground(DesignTokens.Colors.surface)
@@ -95,6 +165,7 @@ struct MeetingSetupSheet: View {
                         let started = await meetingController.startMeeting(
                             title: title,
                             language: language,
+                            candidateLanguages: candidateLanguages,
                             generateReport: wantsReport,
                             saveAudio: saveAudio
                         )

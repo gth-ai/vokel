@@ -572,20 +572,28 @@ struct RecordDetailView: View {
 
             VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
                 if let segments = record.segments, !segments.isEmpty {
+                    let showLangTag = Set(segments.compactMap { $0.languageCode?.lowercased() }).count > 1
                     ForEach(segments) { segment in
                         VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+                            let labelText: String = {
+                                let clock = DurationFormatter.clock(segment.timestamp)
+                                if showLangTag, let code = segment.languageCode?.uppercased(), !code.isEmpty {
+                                    return "\(clock) · \(code)"
+                                }
+                                return clock
+                            }()
                             if let filename = record.audioFilename {
                                 Button {
                                     controller.playback.play(filename: filename, from: segment.timestamp)
                                 } label: {
-                                    Text(DurationFormatter.clock(segment.timestamp))
+                                    Text(labelText)
                                         .font(.caption.monospacedDigit().weight(.semibold))
                                         .fontDesign(.monospaced)
                                         .foregroundStyle(DesignTokens.Colors.accentTeal)
                                 }
                                 .buttonStyle(.plain)
                             } else {
-                                Text(DurationFormatter.clock(segment.timestamp))
+                                Text(labelText)
                                     .font(.caption.monospacedDigit().weight(.semibold))
                                     .fontDesign(.monospaced)
                                     .foregroundStyle(DesignTokens.Colors.inkSecondary)

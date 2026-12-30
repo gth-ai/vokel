@@ -43,6 +43,7 @@
 - **Real-time offline translation**: live coalescing translation across all 6 bundled languages using Apple's on-device `Translation` framework.
 - **Contextual homophone refinement**: optional on-device Apple `FoundationModels` proofreading guarded by a deterministic phonetic verifier (fixes clear homophones without paraphrasing, always 1-tap undoable).
 - **Meeting Mode & structured minutes**:
+  - Multilingual auto-detection across active meeting languages (e.g. FR/EN, ES/EN) using on-device `TinyLID`, switching speech models seamlessly per speaker turn and tagging each segment.
   - Disk-backed continuous audio capture (`CAF` -> compact `.m4a` AAC, ~360 KB/min) so multi-hour meetings keep flat memory usage.
   - Pause/resume, phone-call interruption recovery, live timestamped segments, and 1-tap markers (also triggered via the iPhone Action Button during an active meeting).
   - Hierarchical block-by-block on-device meeting minutes (**Executive Summary**, **Key Points**, **Decisions**, interactive **Action Items** checklist) plus native `.md` Markdown and `.m4a` audio export.

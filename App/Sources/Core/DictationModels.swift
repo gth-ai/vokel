@@ -45,6 +45,10 @@ enum DictationLanguage: String, CaseIterable, Identifiable, Codable {
     }
 
     static var meetingLanguages: [DictationLanguage] {
+        [.auto, .fr, .en, .es, .de, .it, .pt]
+    }
+
+    static var concreteLanguages: [DictationLanguage] {
         [.fr, .en, .es, .de, .it, .pt]
     }
 
@@ -173,11 +177,13 @@ struct MeetingSegment: Codable, Identifiable, Equatable, Sendable {
     let id: UUID
     let timestamp: TimeInterval
     var text: String
+    var languageCode: String?
 
-    init(id: UUID = UUID(), timestamp: TimeInterval, text: String) {
+    init(id: UUID = UUID(), timestamp: TimeInterval, text: String, languageCode: String? = nil) {
         self.id = id
         self.timestamp = timestamp
         self.text = text
+        self.languageCode = languageCode
     }
 }
 

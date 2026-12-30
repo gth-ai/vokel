@@ -34,6 +34,12 @@ final class MeetingController {
     var preferredLanguage: DictationLanguage {
         didSet { defaults.set(preferredLanguage.rawValue, forKey: "td.meeting.language") }
     }
+    var meetingCandidateLanguages: [DictationLanguage] {
+        didSet {
+            let codes = meetingCandidateLanguages.map(\.rawValue)
+            defaults.set(codes, forKey: "td.meeting.candidateLanguages")
+        }
+    }
     var generateReportByDefault: Bool {
         didSet { defaults.set(generateReportByDefault, forKey: "td.meeting.generateReport") }
     }
@@ -44,7 +50,9 @@ final class MeetingController {
     // Active meeting session state
     private(set) var phase: MeetingPhase = .idle
     private(set) var sessionTitle: String = ""
-    private(set) var sessionLanguage: DictationLanguage = .fr
+    private(set) var sessionLanguage: DictationLanguage = .auto
+    private(set) var sessionCandidateLanguages: [DictationLanguage] = [.fr, .en]
+    private(set) var liveDetectedLanguage: String?
     private(set) var sessionGenerateReport = true
     private(set) var sessionSaveAudio = true
     private(set) var elapsedSeconds: TimeInterval = 0
@@ -67,13 +75,18 @@ final class MeetingController {
     private var tempCAFURL: URL?
     private var audioChunkContinuation: AsyncStream<[Float]>.Continuation?
     private var liveStreamTask: Task<Void, Never>?
-    private var lastCommittedSnapshot = ""
 
     init() {
         let defaultLangCode = Locale.preferredLanguages.first?.prefix(2).lowercased() == "en" ? "en" : "fr"
         let savedLang = defaults.string(forKey: "td.meeting.language").flatMap(DictationLanguage.init(rawValue:))
-            ?? (DictationLanguage(rawValue: defaultLangCode) ?? .fr)
-        self.preferredLanguage = savedLang == .auto ? .fr : savedLang
+            ?? .auto
+        self.preferredLanguage = savedLang
+        if let savedCodes = defaults.stringArray(forKey: "td.meeting.candidateLanguages") {
+            let parsed = savedCodes.compactMap { DictationLanguage(rawValue: $0) }.filter { $0 != .auto }
+            self.meetingCandidateLanguages = parsed.count >= 2 ? parsed : (defaultLangCode == "en" ? [.en, .fr] : [.fr, .en])
+        } else {
+            self.meetingCandidateLanguages = defaultLangCode == "en" ? [.en, .fr] : [.fr, .en]
+        }
         self.generateReportByDefault = defaults.object(forKey: "td.meeting.generateReport") as? Bool ?? true
         self.saveAudioByDefault = defaults.object(forKey: "td.meeting.saveAudio") as? Bool ?? true
 
@@ -97,8 +110,20 @@ final class MeetingController {
 
     var isActive: Bool { phase.isActiveSession }
 
+    func resolvedReportLanguageCode(for language: DictationLanguage, candidates: [DictationLanguage]? = nil) -> String {
+        if language != .auto { return language.rawValue }
+        let activeCandidates = (candidates ?? meetingCandidateLanguages).filter { $0 != .auto }
+        let uiCode = Bundle.main.preferredLocalizations.first.map { String($0.prefix(2)).lowercased() }
+            ?? Locale.preferredLanguages.first.map { String($0.prefix(2)).lowercased() }
+            ?? "fr"
+        if activeCandidates.contains(where: { $0.rawValue == uiCode }) {
+            return uiCode
+        }
+        return activeCandidates.first?.rawValue ?? "fr"
+    }
+
     func reportAvailability(for language: DictationLanguage) -> ContextRefinerAvailability {
-        let code = language == .auto ? "fr" : language.rawValue
+        let code = resolvedReportLanguageCode(for: language)
         return reportGenerator.availability(for: code)
     }
 
@@ -119,6 +144,7 @@ final class MeetingController {
     func startMeeting(
         title: String,
         language: DictationLanguage,
+        candidateLanguages: [DictationLanguage]? = nil,
         generateReport: Bool,
         saveAudio: Bool
     ) async -> Bool {
@@ -137,12 +163,20 @@ final class MeetingController {
             return false
         }
 
-        preferredLanguage = language == .auto ? .fr : language
+        let sanitizedCandidates = (candidateLanguages ?? meetingCandidateLanguages).filter { $0 != .auto }
+        let effectiveCandidates = sanitizedCandidates.count >= 2 ? sanitizedCandidates : [.fr, .en]
+
+        preferredLanguage = language
+        if language == .auto {
+            meetingCandidateLanguages = effectiveCandidates
+        }
         generateReportByDefault = generateReport
         saveAudioByDefault = saveAudio
 
         sessionTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        sessionLanguage = language == .auto ? .fr : language
+        sessionLanguage = language
+        sessionCandidateLanguages = effectiveCandidates
+        liveDetectedLanguage = language == .auto ? nil : language.rawValue
         sessionGenerateReport = generateReport
         sessionSaveAudio = saveAudio
         elapsedSeconds = 0
@@ -150,7 +184,6 @@ final class MeetingController {
         segments = []
         livePartialText = ""
         markers = []
-        lastCommittedSnapshot = ""
         errorMessage = nil
 
         // Always stream audio to a disk CAF file when saving audio (constant tiny RAM even for 2-hour meetings)
@@ -169,7 +202,21 @@ final class MeetingController {
             tempCAFURL = nil
         }
 
-        startLiveStream(language: sessionLanguage, vocabulary: dictation.vocabulary.hints(for: sessionLanguage.rawValue))
+        let vocabHints: [String]
+        if sessionLanguage == .auto {
+            var seen = Set<String>()
+            vocabHints = sessionCandidateLanguages.flatMap { dictation.vocabulary.hints(for: $0.rawValue) }
+                .filter { seen.insert($0.lowercased()).inserted }
+        } else {
+            vocabHints = dictation.vocabulary.hints(for: sessionLanguage.rawValue)
+        }
+
+        startLiveStream(
+            language: sessionLanguage,
+            candidateCodes: sessionCandidateLanguages.map(\.rawValue),
+            fallbackCode: resolvedReportLanguageCode(for: sessionLanguage, candidates: sessionCandidateLanguages),
+            vocabulary: vocabHints
+        )
 
         do {
             try await recorder.start(
@@ -191,7 +238,12 @@ final class MeetingController {
         }
     }
 
-    private func startLiveStream(language: DictationLanguage, vocabulary: [String]) {
+    private func startLiveStream(
+        language: DictationLanguage,
+        candidateCodes: [String],
+        fallbackCode: String,
+        vocabulary: [String]
+    ) {
         audioChunkContinuation?.finish()
         let (stream, cont) = AsyncStream.makeStream(of: [Float].self)
         audioChunkContinuation = cont
@@ -201,7 +253,9 @@ final class MeetingController {
             do {
                 _ = try await engineRef.startLiveSession(
                     language: language,
-                    autoFallbackCode: language.rawValue,
+                    autoFallbackCode: fallbackCode,
+                    candidateCodes: candidateCodes,
+                    continuousLanguageSwitching: language == .auto,
                     contextText: nil,
                     vocabulary: vocabulary
                 )
@@ -221,25 +275,13 @@ final class MeetingController {
 
     private func applyLiveMeetingUpdate(_ update: LiveTranscriptUpdate) {
         guard phase == .recording else { return }
+        liveDetectedLanguage = update.resolvedLanguage
         livePartialText = update.partialText
 
-        if update.didRefineCommit {
-            let committed = update.committedText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !committed.isEmpty, committed != lastCommittedSnapshot else { return }
-
-            let delta: String
-            if !lastCommittedSnapshot.isEmpty && committed.hasPrefix(lastCommittedSnapshot) {
-                delta = String(committed.dropFirst(lastCommittedSnapshot.count))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-            } else {
-                delta = committed
-            }
-            lastCommittedSnapshot = committed
-
-            if !delta.isEmpty {
-                let timestamp = currentElapsedTime()
-                segments.append(MeetingSegment(timestamp: timestamp, text: delta))
-            }
+        if let delta = update.newCommittedDelta, !delta.isEmpty {
+            let timestamp = currentElapsedTime()
+            let segLang: String? = sessionLanguage == .auto ? update.resolvedLanguage : sessionLanguage.rawValue
+            segments.append(MeetingSegment(timestamp: timestamp, text: delta, languageCode: segLang))
         }
     }
 
@@ -363,21 +405,26 @@ final class MeetingController {
 
         // Finalize TinyASR session
         let dictation = DictationController.shared
-        let hints = dictation.vocabulary.hints(for: sessionLanguage.rawValue)
+        let fallbackCode = resolvedReportLanguageCode(for: sessionLanguage, candidates: sessionCandidateLanguages)
+        let hints = sessionLanguage == .auto
+            ? sessionCandidateLanguages.flatMap { dictation.vocabulary.hints(for: $0.rawValue) }
+            : dictation.vocabulary.hints(for: sessionLanguage.rawValue)
         var finalTranscriptText = ""
+        var finalResolvedLang = liveDetectedLanguage ?? fallbackCode
         if let result = try? await engine.finishLiveSession(
             allCapturedSamples: [],
             language: sessionLanguage,
-            autoFallbackCode: sessionLanguage.rawValue,
+            autoFallbackCode: fallbackCode,
             vocabulary: hints
         ) {
             finalTranscriptText = result.text
+            finalResolvedLang = result.resolvedLanguage
         }
 
         if !livePartialText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let tail = livePartialText.trimmingCharacters(in: .whitespacesAndNewlines)
             if !(segments.last?.text.contains(tail) ?? false) {
-                segments.append(MeetingSegment(timestamp: totalDuration, text: tail))
+                segments.append(MeetingSegment(timestamp: totalDuration, text: tail, languageCode: finalResolvedLang))
             }
         }
         if finalTranscriptText.isEmpty {
@@ -405,7 +452,7 @@ final class MeetingController {
         let finalSegments = segments
         let finalTitle = sessionTitle.isEmpty ? nil : sessionTitle
         let shouldGenerateReport = sessionGenerateReport && !finalTranscriptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let langCode = sessionLanguage.rawValue
+        let langCode = resolvedReportLanguageCode(for: sessionLanguage, candidates: sessionCandidateLanguages)
         let procTime = CFAbsoluteTimeGetCurrent() - started
 
         let record = DictationRecord(

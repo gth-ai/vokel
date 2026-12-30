@@ -827,4 +827,64 @@ final class VokelCoreTests: XCTestCase {
         XCTAssertTrue(CopyLastDictationIntent.supportedModes.contains(.background))
         XCTAssertTrue(OpenVokelDictationIntent.supportedModes.contains(.foreground))
     }
+
+    func testTinyASRLiveMultilingualMeetingSwitchesFrenchToEnglishMidStream() async throws {
+        let frSamples = try loadFixtureSamples("test_fr")
+        let enSamples = try loadFixtureSamples("test_en")
+        let pauseSilence = [Float](repeating: 0, count: 16_000) // 1.0 s pause between speakers
+        let combined = frSamples + pauseSilence + enSamples
+
+        let engine = TinyASREngine()
+        let initial = try await engine.startLiveSession(
+            language: .auto,
+            autoFallbackCode: "fr",
+            candidateCodes: ["fr", "en"],
+            continuousLanguageSwitching: true
+        )
+        XCTAssertNil(initial, "Auto multilingual session must wait for initial speech before locking language")
+
+        var detectedLanguages: [String] = []
+        var switchedCount = 0
+        var segmentsByLang: [(lang: String, text: String)] = []
+
+        let chunkSize = 2560 // 160 ms chunks matching AVAudioEngine tap
+        var offset = 0
+        while offset < combined.count {
+            let end = min(offset + chunkSize, combined.count)
+            let chunk = Array(combined[offset..<end])
+            if let update = try await engine.pushLiveAudio(chunk) {
+                if detectedLanguages.last != update.resolvedLanguage {
+                    detectedLanguages.append(update.resolvedLanguage)
+                }
+                if update.didSwitchLanguage {
+                    switchedCount += 1
+                }
+                if let delta = update.newCommittedDelta, !delta.isEmpty {
+                    segmentsByLang.append((update.resolvedLanguage, delta))
+                }
+            }
+            offset = end
+        }
+
+        let finalResult = try await engine.finishLiveSession(
+            allCapturedSamples: [],
+            language: .auto,
+            autoFallbackCode: "fr"
+        )
+
+        XCTAssertTrue(detectedLanguages.contains("fr"), "Expected French detected first, got: \(detectedLanguages)")
+        XCTAssertTrue(detectedLanguages.contains("en"), "Expected automatic switch to English mid-meeting, got: \(detectedLanguages)")
+        XCTAssertGreaterThanOrEqual(switchedCount, 1, "Expected at least one live language switch event")
+        XCTAssertEqual(finalResult.resolvedLanguage, "en", "Final active language should reflect the English closing speaker")
+
+        let lower = finalResult.text.lowercased()
+        XCTAssertTrue(
+            lower.contains("bonjour") || lower.contains("dictée") || lower.contains("français") || lower.contains("local") || lower.contains("application"),
+            "Expected French portion preserved in final multilingual transcript, got: \(finalResult.text)"
+        )
+        XCTAssertTrue(
+            lower.contains("hello") || lower.contains("test") || lower.contains("voice") || lower.contains("english") || lower.contains("quick") || lower.contains("local"),
+            "Expected English portion transcribed accurately after mid-meeting switch, got: \(finalResult.text)"
+        )
+    }
 }
