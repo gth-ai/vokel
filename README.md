@@ -1,6 +1,6 @@
 # Vokel
 
-**On-device voice dictation, real-time offline translation, and Meeting Mode with local structured minutes for iPhone and iPad, by [Acadie Intelligent Inc.](https://www.acadieintelligent.ca).**
+**On-device voice dictation, real-time offline translation, and Meeting Mode with local structured minutes for iPhone and iPad.**
 
 100% local processing. No accounts, no cloud servers, and no audio ever leaves your device.
 
@@ -37,8 +37,6 @@
 </p>
 
 ## Highlights
-
-- **Acadie Intelligent design language**: Dark Ink (`#0A0F14`) default signature surface with optional Light Cream (`#E8E4DB`), disciplined Amber (`#D4A853`) and Teal (`#3B82C4`) two-pole accents, and tabular monospaced metrics.
 
 - **Real-time on-device transcription**: powered by [tinyasr](https://github.com/dkaraush/tinyasr) (INT4 quantized models, Silero VAD, TinyLID auto FR/EN detection, TinyPar paragraphing) with optional Apple Speech fallback on iOS 26+.
 - **Runs while locked**: background audio capture (`UIBackgroundModes: audio`) and background finalization continue seamlessly when your iPhone or iPad screen is locked or when switching apps.
