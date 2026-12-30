@@ -1,3 +1,4 @@
+import AppIntents
 import SwiftUI
 
 @main
@@ -5,6 +6,10 @@ struct VokelApp: App {
     @State private var controller = DictationController.shared
     @State private var meetingController = MeetingController.shared
     @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        VokelShortcuts.updateAppShortcutParameters()
+    }
 
     private var resolvedColorScheme: ColorScheme? {
         switch controller.themeMode {
@@ -23,6 +28,7 @@ struct VokelApp: App {
                     controller.handleDeepLink(url)
                 }
                 .onAppear {
+                    VokelShortcuts.updateAppShortcutParameters()
                     controller.onAppAppear()
                 }
                 .onChange(of: scenePhase) { _, newPhase in

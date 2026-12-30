@@ -1157,8 +1157,12 @@ final class DictationController {
         let scheme = url.scheme?.lowercased()
         guard scheme == "vokel" || scheme == "tinydictate" else { return }
         let action = (url.host ?? url.path).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        if action == "dictate" || action == "record" {
-            Task { await toggleRecording() }
+        if action == "dictate" || action == "record" || action == "toggle" {
+            if MeetingController.shared.isActive {
+                MeetingController.shared.addMarker()
+            } else {
+                Task { await toggleRecording() }
+            }
         }
     }
 

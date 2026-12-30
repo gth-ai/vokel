@@ -25,6 +25,7 @@ targets:
     deploymentTarget: "26.0"
     sources:
       - path: App/Sources
+      - path: Controls/OpenVokelDictationIntent.swift
       - path: App/Assets.xcassets
       - path: App/Resources/Localization
       - path: App/Resources/models
@@ -78,12 +79,45 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         SUPPORTS_MACCATALYST: NO
     dependencies:
+      - target: VokelControls
+        embed: true
       - framework: Frameworks/TinyASR.xcframework
         embed: false
       - sdk: AVFoundation.framework
       - sdk: Speech.framework
       - sdk: Translation.framework
       - sdk: FoundationModels.framework
+      - sdk: AppIntents.framework
+
+  VokelControls:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Controls/VokelControlsBundle.swift
+      - path: Controls/OpenVokelDictationIntent.swift
+      - path: Controls/Resources
+    info:
+      path: Controls/Info.plist
+      properties:
+        CFBundleDevelopmentRegion: en
+        CFBundleDisplayName: Vokel
+        CFBundleShortVersionString: "1.0.0"
+        CFBundleVersion: "1"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ca.gth.vokel.controls
+        PRODUCT_NAME: VokelControls
+        INFOPLIST_FILE: Controls/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SUPPORTS_MACCATALYST: NO
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
       - sdk: AppIntents.framework
 
   VokelTests:

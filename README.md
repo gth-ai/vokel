@@ -89,9 +89,13 @@
      CODE_SIGNING_ALLOWED=NO
    ```
 
-## Action Button & Shortcuts
+## Action Button, Control Center & Shortcuts
 
-On iPhone models with an Action Button, go to **Settings > Action Button > Shortcut** and select **Dictate with Vokel**:
+On iPhone models with an Action Button (iOS 26+), you can trigger Vokel in either of two ways:
+- **Controls (fastest)**: go to **Settings > Action Button > Controls > Choose a Control > Vokel (`Dictate`)** (also available in **Control Center** and on the **Lock Screen**).
+- **Shortcut**: go to **Settings > Action Button > Shortcut** and select **Dictate with Vokel**.
+
+Behavior:
 - When idle: opens Vokel and starts/stops local dictation immediately.
 - During an active Meeting: drops a timestamped marker without interrupting recording.
 

@@ -801,16 +801,16 @@ final class VokelCoreTests: XCTestCase {
     }
 
     func testMeetingReportGeneratorIsolatesGuardrailViolationWithoutCrashingWholeMeeting() async throws {
-        let transcript = (1...6).map { i in
+        let transcript = (1...12).map { i in
             "Paragraphe \(i) de la réunion sur l'architecture technique et les jalons de livraison."
         }.joined(separator: "\n\n")
 
-        let partial = MeetingReportGenerator(backend: PartiallyFilteredMeetingBackend(failAll: false), maxChunkCharacters: 260)
+        let partial = MeetingReportGenerator(backend: PartiallyFilteredMeetingBackend(failAll: false), maxChunkCharacters: 400)
         let report = try await partial.generate(title: "Test", transcript: transcript, markers: [], languageCode: "fr") { _, _ in }
         XCTAssertFalse(report.executiveSummary.isEmpty, "Meeting minutes must still succeed when only one chunk is filtered")
         XCTAssertGreaterThanOrEqual(report.keyPoints.count, 2)
 
-        let allFiltered = MeetingReportGenerator(backend: PartiallyFilteredMeetingBackend(failAll: true), maxChunkCharacters: 260)
+        let allFiltered = MeetingReportGenerator(backend: PartiallyFilteredMeetingBackend(failAll: true), maxChunkCharacters: 400)
         do {
             _ = try await allFiltered.generate(title: "Test", transcript: transcript, markers: [], languageCode: "fr") { _, _ in }
             XCTFail("Expected safetyFiltered error when every chunk is refused")
@@ -818,5 +818,13 @@ final class VokelCoreTests: XCTestCase {
             XCTAssertEqual(err, .safetyFiltered)
             XCTAssertEqual(err.localizedDescription, L10n.tr("error.meeting.safety_filtered"))
         }
+    }
+
+    func testActionButtonShortcutsAndControlIntentConfiguration() throws {
+        XCTAssertEqual(VokelShortcuts.appShortcuts.count, 2)
+        XCTAssertFalse(OpenVokelDictationIntent.isDiscoverable)
+        XCTAssertTrue(ToggleDictationIntent.supportedModes.contains(.foreground))
+        XCTAssertTrue(CopyLastDictationIntent.supportedModes.contains(.background))
+        XCTAssertTrue(OpenVokelDictationIntent.supportedModes.contains(.foreground))
     }
 }
