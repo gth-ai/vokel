@@ -30,20 +30,58 @@ struct VokelDictateControl: ControlWidget {
     }
 }
 
-/// System-wide Control Center / Action Button / Lock Screen control that arms or disarms
+/// Reads live VokelKeyboard armed status via a strictly read-only Keychain check plus a fast
+/// local 127.0.0.1 liveness probe so force-killed host processes never show a phantom ON state.
+struct VokelKeyboardControlValueProvider: ControlValueProvider {
+    var previewValue: Bool { false }
+
+    func currentValue() async throws -> Bool {
+        let session = VokelSharedKeychain.peekSessionReadOnly()
+        guard session.isLikelyArmed,
+              let url = URL(string: "http://127.0.0.1:\(session.port)/state") else {
+            return false
+        }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 0.45
+        cfg.timeoutIntervalForResource = 0.6
+        cfg.waitsForConnectivity = false
+        let probeSession = URLSession(configuration: cfg)
+        defer { probeSession.invalidateAndCancel() }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue(session.token, forHTTPHeaderField: "X-Vokel-Token")
+        do {
+            let (_, resp) = try await probeSession.data(for: req)
+            return (resp as? HTTPURLResponse)?.statusCode == 200
+        } catch {
+            return false
+        }
+    }
+}
+
+/// System-wide Control Center / Action Button / Lock Screen toggle that arms or disarms
 /// VokelKeyboard strictly in the background without leaving the user's current app.
 struct VokelKeyboardStandbyControl: ControlWidget {
     static let kind = "ca.gth.vokel.controls.keyboard"
 
     var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: Self.kind) {
-            ControlWidgetButton(action: ToggleKeyboardStandbyIntent()) {
+        StaticControlConfiguration(
+            kind: Self.kind,
+            provider: VokelKeyboardControlValueProvider()
+        ) { isArmed in
+            ControlWidgetToggle(
+                "control.keyboard.title",
+                isOn: isArmed,
+                action: SetKeyboardStandbyIntent()
+            ) { isOn in
                 Label {
-                    Text("control.keyboard.title")
+                    Text(isOn ? "control.keyboard.state_on" : "control.keyboard.state_off")
                 } icon: {
-                    Image(systemName: "keyboard.badge.ellipsis")
+                    Image(systemName: isOn ? "keyboard.badge.ellipsis" : "keyboard")
                 }
             }
+            .tint(DesignTokens.Colors.accent)
         }
         .displayName("control.keyboard.display_name")
         .description("control.keyboard.description")

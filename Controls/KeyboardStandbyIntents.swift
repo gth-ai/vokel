@@ -1,5 +1,6 @@
 import AppIntents
 import Foundation
+import os
 import WidgetKit
 
 /// Localized error surfaced by Control Center, Action Button, or Shortcuts when background arming fails.
@@ -10,18 +11,77 @@ struct KeyboardStandbyIntentError: Error, CustomLocalizedStringResourceConvertib
     }
 }
 
-/// Background audio intent (`AudioRecordingIntent`) exposed via Control Center, Action Button,
-/// Lock Screen Controls, and Shortcuts so VokelKeyboard can be armed or disarmed from ANY app
-/// (Telegram, WhatsApp, Mail, Notes, Safari, etc.) without switching into Vokel.
-///
-/// Compiled into both `Vokel` (`-DVOKEL_APP`) and `VokelControls`. Because it conforms to
-/// `AudioRecordingIntent`, iOS routes `perform()` directly to the main `Vokel` app process
-/// in the background and requires an active Live Activity on the Dynamic Island.
-struct ToggleKeyboardStandbyIntent: AudioRecordingIntent {
+private let keyboardIntentLog = Logger(subsystem: "ca.gth.vokel", category: "KeyboardIntent")
+
+/// Control Center / Action Button toggle intent (`SetValueIntent` + `AudioRecordingIntent` + `LiveActivityIntent`).
+/// Conforming to both `AudioRecordingIntent` and `LiveActivityIntent` (plus `allowedExecutionTargets = .main` on iOS 27+)
+/// ensures iOS executes `perform()` strictly in the main `Vokel` process in the background AND authorizes
+/// starting the Dynamic Island Live Activity without opening Vokel to the foreground.
+struct SetKeyboardStandbyIntent: SetValueIntent, AudioRecordingIntent, LiveActivityIntent {
+    static let title: LocalizedStringResource = "control.keyboard.display_name"
+    static let description = IntentDescription("control.keyboard.description")
+    static let isDiscoverable: Bool = false
+    static let supportedModes: IntentModes = .background
+
+    @available(iOS 27.0, *)
+    static var allowedExecutionTargets: IntentExecutionTargets { .main }
+
+    @Parameter(title: "control.keyboard.title")
+    var value: Bool
+
+    init() {
+        self.value = true
+    }
+
+    init(value: Bool) {
+        self.value = value
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        #if VOKEL_APP
+        let server = KeyboardSessionServer.shared
+        if !value {
+            keyboardIntentLog.info("SetKeyboardStandbyIntent(false): disarming in main app")
+            await server.disarmSession()
+            await KeyboardLiveActivityManager.shared.endAll()
+            ControlCenter.shared.reloadControls(ofKind: "ca.gth.vokel.controls.keyboard")
+            return .result()
+        }
+
+        keyboardIntentLog.info("SetKeyboardStandbyIntent(true): arming in main app background")
+        let armed = await server.armSession(
+            startAudioStandby: true,
+            allowStoppingHostRecording: false,
+            requireLiveActivity: true
+        )
+        ControlCenter.shared.reloadControls(ofKind: "ca.gth.vokel.controls.keyboard")
+        if !armed {
+            let detail = server.lastErrorMessage ?? L10n.tr("keyboard.error.live_activity_required")
+            keyboardIntentLog.error("SetKeyboardStandbyIntent(true) failed: \(detail, privacy: .public)")
+            throw KeyboardStandbyIntentError(message: detail)
+        }
+        keyboardIntentLog.info("SetKeyboardStandbyIntent(true) succeeded on port \(server.currentPort)")
+        return .result()
+        #else
+        keyboardIntentLog.error("SetKeyboardStandbyIntent unexpectedly executed in extension process")
+        if !ProcessInfo.processInfo.processName.isEmpty {
+            throw KeyboardStandbyIntentError(message: "Vokel must execute background audio arming in the main app process.")
+        }
+        return .result()
+        #endif
+    }
+}
+
+/// Parameterless toggle intent for Shortcuts, Siri, and Action Button > Shortcuts.
+struct ToggleKeyboardStandbyIntent: AudioRecordingIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "control.keyboard.display_name"
     static let description = IntentDescription("control.keyboard.description")
     static let isDiscoverable: Bool = true
     static let supportedModes: IntentModes = .background
+
+    @available(iOS 27.0, *)
+    static var allowedExecutionTargets: IntentExecutionTargets { .main }
 
     @MainActor
     func perform() async throws -> some IntentResult {
@@ -41,12 +101,16 @@ struct ToggleKeyboardStandbyIntent: AudioRecordingIntent {
         )
         ControlCenter.shared.reloadControls(ofKind: "ca.gth.vokel.controls.keyboard")
         if !armed {
-            await KeyboardLiveActivityManager.shared.endAll()
             let detail = server.lastErrorMessage ?? L10n.tr("keyboard.error.live_activity_required")
             throw KeyboardStandbyIntentError(message: detail)
         }
-        #endif
         return .result()
+        #else
+        if !ProcessInfo.processInfo.processName.isEmpty {
+            throw KeyboardStandbyIntentError(message: "Vokel must execute background audio arming in the main app process.")
+        }
+        return .result()
+        #endif
     }
 }
 
@@ -57,6 +121,9 @@ struct StopKeyboardStandbyIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "control.keyboard.stop_title"
     static let isDiscoverable: Bool = false
     static let supportedModes: IntentModes = .background
+
+    @available(iOS 27.0, *)
+    static var allowedExecutionTargets: IntentExecutionTargets { .main }
 
     @Parameter(title: "Session ID")
     var sessionID: String
@@ -80,7 +147,9 @@ struct StopKeyboardStandbyIntent: LiveActivityIntent {
             await server.disarmSession()
         }
         ControlCenter.shared.reloadControls(ofKind: "ca.gth.vokel.controls.keyboard")
-        #endif
         return .result()
+        #else
+        return .result()
+        #endif
     }
 }

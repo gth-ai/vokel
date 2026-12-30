@@ -1,5 +1,6 @@
 import AppIntents
 import SwiftUI
+import WidgetKit
 
 @main
 struct VokelApp: App {
@@ -34,7 +35,13 @@ struct VokelApp: App {
                 .task {
                     await meetingController.recoverOrphanedSessionsIfNeeded()
                     if !KeyboardSessionServer.shared.isActiveOrArming {
+                        _ = VokelSharedKeychain.updateSession { snap in
+                            snap.port = 0
+                            snap.token = ""
+                            snap.armedUntilEpoch = 0
+                        }
                         await KeyboardLiveActivityManager.shared.endAll()
+                        ControlCenter.shared.reloadControls(ofKind: "ca.gth.vokel.controls.keyboard")
                     }
                 }
                 .onChange(of: scenePhase) { _, newPhase in

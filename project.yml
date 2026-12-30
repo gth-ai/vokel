@@ -109,6 +109,8 @@ targets:
       - path: Controls/KeyboardStandbyIntents.swift
       - path: Controls/Resources
       - path: App/Sources/Shared/VokelKeyboardActivityAttributes.swift
+      - path: App/Sources/Shared/KeyboardSharedBridge.swift
+      - path: App/Sources/Core/Continuation.swift
       - path: App/Sources/Design/DesignTokens.swift
     info:
       path: Controls/Info.plist
@@ -117,6 +119,9 @@ targets:
         CFBundleDisplayName: Vokel
         CFBundleShortVersionString: "1.0.0"
         CFBundleVersion: "1"
+        VokelKeychainAccessGroup: "$(AppIdentifierPrefix)ca.gth.vokel.shared"
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
@@ -124,6 +129,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: ca.gth.vokel.controls
         PRODUCT_NAME: VokelControls
         INFOPLIST_FILE: Controls/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Controls/VokelControls.entitlements
         GENERATE_INFOPLIST_FILE: NO
         SKIP_INSTALL: YES
         APPLICATION_EXTENSION_API_ONLY: YES
@@ -133,6 +139,7 @@ targets:
       - sdk: SwiftUI.framework
       - sdk: AppIntents.framework
       - sdk: ActivityKit.framework
+      - sdk: Security.framework
 
   VokelKeyboard:
     type: app-extension

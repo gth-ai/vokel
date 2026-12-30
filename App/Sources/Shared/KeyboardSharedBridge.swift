@@ -145,17 +145,23 @@ enum VokelSharedKeychain {
         return trimmed
     }
 
-    static func loadSession() -> KeyboardSharedSession {
+    /// Strictly read-only Keychain read (never mutates the host-owned session record; safe for extensions).
+    static func peekSessionReadOnly() -> KeyboardSharedSession {
         if let data = readRaw(account: sessionAccount, accessGroup: configuredAccessGroup),
-           var decoded = try? JSONDecoder().decode(KeyboardSharedSession.self, from: data) {
-            if !decoded.lastText.isEmpty && decoded.freshLastText.isEmpty {
-                decoded.lastText = ""
-                decoded.lastTextUpdatedAt = 0
-                _ = saveSession(decoded)
-            }
+           let decoded = try? JSONDecoder().decode(KeyboardSharedSession.self, from: data) {
             return decoded
         }
         return .empty
+    }
+
+    static func loadSession() -> KeyboardSharedSession {
+        var decoded = peekSessionReadOnly()
+        if !decoded.lastText.isEmpty && decoded.freshLastText.isEmpty {
+            decoded.lastText = ""
+            decoded.lastTextUpdatedAt = 0
+            _ = saveSession(decoded)
+        }
+        return decoded
     }
 
     @discardableResult

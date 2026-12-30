@@ -221,12 +221,15 @@ final class AudioRecorder: @unchecked Sendable {
         _ = await stop()
     }
 
-    private func configureAudioSession(preferBuiltInMic: Bool) throws {
+    private func configureAudioSession(preferBuiltInMic: Bool, mixWithOthers: Bool = false) throws {
         let session = AVAudioSession.sharedInstance()
         do {
-            let options: AVAudioSession.CategoryOptions = preferBuiltInMic
+            var options: AVAudioSession.CategoryOptions = preferBuiltInMic
                 ? [.defaultToSpeaker]
                 : [.defaultToSpeaker, .allowBluetoothHFP]
+            if mixWithOthers {
+                options.insert(.mixWithOthers)
+            }
             try session.setCategory(.playAndRecord, mode: .measurement, options: options)
             if preferBuiltInMic,
                let builtIn = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
@@ -275,7 +278,7 @@ final class AudioRecorder: @unchecked Sendable {
     ) throws {
         guard !running else { return }
         self.preferBuiltInMicCurrent = preferBuiltInMic
-        try configureAudioSession(preferBuiltInMic: preferBuiltInMic)
+        try configureAudioSession(preferBuiltInMic: preferBuiltInMic, mixWithOthers: false)
 
         lock.lock()
         samples.removeAll(keepingCapacity: retainInMemory)
@@ -318,7 +321,7 @@ final class AudioRecorder: @unchecked Sendable {
             _ = stopSync()
         }
         self.preferBuiltInMicCurrent = preferBuiltInMic
-        try configureAudioSession(preferBuiltInMic: preferBuiltInMic)
+        try configureAudioSession(preferBuiltInMic: preferBuiltInMic, mixWithOthers: true)
 
         lock.lock()
         samples.removeAll(keepingCapacity: true)
@@ -378,7 +381,7 @@ final class AudioRecorder: @unchecked Sendable {
     private func resumeSync(preferBuiltInMic: Bool) throws {
         guard running, paused else { return }
         self.preferBuiltInMicCurrent = preferBuiltInMic
-        try configureAudioSession(preferBuiltInMic: preferBuiltInMic)
+        try configureAudioSession(preferBuiltInMic: preferBuiltInMic, mixWithOthers: false)
         try startEngineTap()
         lock.lock()
         lastFrameTimestamp = CFAbsoluteTimeGetCurrent()
@@ -455,7 +458,7 @@ final class AudioRecorder: @unchecked Sendable {
             self.engine.stop()
             self.converter = nil
             do {
-                try self.configureAudioSession(preferBuiltInMic: self.preferBuiltInMicCurrent)
+                try self.configureAudioSession(preferBuiltInMic: self.preferBuiltInMicCurrent, mixWithOthers: self.standbyMode)
                 try self.startEngineTap()
                 self.lock.lock()
                 self.lastFrameTimestamp = CFAbsoluteTimeGetCurrent()

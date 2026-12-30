@@ -2,6 +2,7 @@ import Foundation
 import Network
 import Observation
 import UIKit
+import WidgetKit
 
 /// Local-only loopback HTTP/JSON server (`127.0.0.1` + shared Keychain auth token) that powers the
 /// `VokelKeyboard` extension so users can dictate offline directly into any iOS/iPadOS app without leaving it.
@@ -453,6 +454,9 @@ final class KeyboardSessionServer {
 
         refreshStandbyDeadline()
         startStandbyTimer()
+        if startAudioStandby {
+            ControlCenter.shared.reloadControls(ofKind: "ca.gth.vokel.controls.keyboard")
+        }
         cues.notifySuccess(hapticsEnabled: dictation.hapticsEnabled)
         return true
     }
@@ -518,6 +522,7 @@ final class KeyboardSessionServer {
                     await KeyboardLiveActivityManager.shared.endAll()
                 }
             }
+            ControlCenter.shared.reloadControls(ofKind: "ca.gth.vokel.controls.keyboard")
 
             // 3. Cancel background stream task and shared ASR live session ONLY if keyboard actually owned it.
             let oldTask = self.liveStreamTask

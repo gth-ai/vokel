@@ -830,6 +830,8 @@ final class VokelCoreTests: XCTestCase {
         XCTAssertTrue(OpenVokelDictationIntent.supportedModes.contains(.foreground))
         XCTAssertTrue(ToggleKeyboardStandbyIntent.isDiscoverable)
         XCTAssertEqual(ToggleKeyboardStandbyIntent.supportedModes, .background)
+        XCTAssertFalse(SetKeyboardStandbyIntent.isDiscoverable)
+        XCTAssertEqual(SetKeyboardStandbyIntent.supportedModes, .background)
         XCTAssertFalse(StopKeyboardStandbyIntent.isDiscoverable)
         XCTAssertEqual(StopKeyboardStandbyIntent.supportedModes, .background)
 

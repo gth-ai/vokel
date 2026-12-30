@@ -12,6 +12,7 @@
 		04A6F00FDB9442170EDFC550 /* DictationModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4871AFBF1410FF3A28739147 /* DictationModels.swift */; };
 		09154D57E7909B461B4F3CFF /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A6CCAE4936D2EDFA8C6BF721 /* Security.framework */; };
 		0996EA026225426E38C5B7AD /* DictateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50F2844C57D9EF8E70A67692 /* DictateView.swift */; };
+		139157680F9C92B2C97F4A8F /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A6CCAE4936D2EDFA8C6BF721 /* Security.framework */; };
 		169E5A806835F60986FB5C25 /* VocabularyStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94080A85E3224B9618C3DA51 /* VocabularyStore.swift */; };
 		1993547E2F9C5D81E61395C4 /* VokelKeyboard.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 67F99D7C0DC372B53E0571CD /* VokelKeyboard.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		1B13A0C8D987AF4D98868F3C /* DesignTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CFBC53A39EDA36FA0E930C7 /* DesignTokens.swift */; };
@@ -23,6 +24,7 @@
 		2BF4CB67370A85CB66664494 /* OpenVokelDictationIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4482DCA05DE0844808DAD25 /* OpenVokelDictationIntent.swift */; };
 		2D085BC69F257A99ECD0AE11 /* KeyboardStandbyIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94E0B0DA17677FEFB6B9266C /* KeyboardStandbyIntents.swift */; };
 		2DC33112F81A8ED624190E43 /* sounds in Resources */ = {isa = PBXBuildFile; fileRef = BAF0507B54ACF2D58EDEF579 /* sounds */; };
+		31AACB87D348A398CA7E7C69 /* KeyboardSharedBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BC0A42120AF4E51E8A8F7CA /* KeyboardSharedBridge.swift */; };
 		3329E58A0D90BA0950B7F298 /* MeetingController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55930AF9FE934C00EF13ED2A /* MeetingController.swift */; };
 		3C758C4CC691C97B7CB21118 /* VocabularyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11F62BDFCBC86D43241139C0 /* VocabularyView.swift */; };
 		455EB49F2F9B3E5298D47F98 /* KeyboardStandbyIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94E0B0DA17677FEFB6B9266C /* KeyboardStandbyIntents.swift */; };
@@ -43,6 +45,7 @@
 		66177182F7059479F23ED987 /* DesignTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CFBC53A39EDA36FA0E930C7 /* DesignTokens.swift */; };
 		66EFE1F06CD04C61B0839E96 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99338B8B091023D21AA41E8C /* KeyboardViewController.swift */; };
 		67610EA5107C535FC8E7DBF4 /* KeyboardLiveActivityManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 718E5AEB582A78409FD0D05B /* KeyboardLiveActivityManager.swift */; };
+		7A1AC12DC89251F946B9EAF2 /* Continuation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AD41051D42F031F6BD91C34 /* Continuation.swift */; };
 		7D6CC249EA98E39CDB8D55C5 /* VokelApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9899892EA0746BC9A40B6D68 /* VokelApp.swift */; };
 		7FCED34511F0254DBB620BD0 /* Translation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8C80866DC195967CACA1588E /* Translation.framework */; };
 		7FD882CC8768828A1D28F135 /* KeyboardSharedBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BC0A42120AF4E51E8A8F7CA /* KeyboardSharedBridge.swift */; };
@@ -244,6 +247,7 @@
 				D24BEEF5C2761D01FDCAA6FA /* SwiftUI.framework in Frameworks */,
 				A201E5874E626E10A39C08D8 /* AppIntents.framework in Frameworks */,
 				C2B439381B41EF8C4ED5C9D1 /* ActivityKit.framework in Frameworks */,
+				139157680F9C92B2C97F4A8F /* Security.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -678,7 +682,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				7A1AC12DC89251F946B9EAF2 /* Continuation.swift in Sources */,
 				66177182F7059479F23ED987 /* DesignTokens.swift in Sources */,
+				31AACB87D348A398CA7E7C69 /* KeyboardSharedBridge.swift in Sources */,
 				2D085BC69F257A99ECD0AE11 /* KeyboardStandbyIntents.swift in Sources */,
 				C637E6B54E82D546DE79C68C /* OpenVokelDictationIntent.swift in Sources */,
 				FA7B7AECEB692C8F19F35029 /* VokelControlsBundle.swift in Sources */,
@@ -871,6 +877,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Controls/VokelControls.entitlements;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Controls/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
@@ -1024,6 +1031,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Controls/VokelControls.entitlements;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Controls/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;

@@ -145,7 +145,7 @@ final class KeyboardBridgeClient {
     }
 
     func reloadFromKeychain() {
-        let session = VokelSharedKeychain.loadSession()
+        let session = VokelSharedKeychain.peekSessionReadOnly()
         if session.port != cachedSession.port || session.token != cachedSession.token {
             lastAppliedStateRevision = 0
         }
