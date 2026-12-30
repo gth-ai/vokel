@@ -318,12 +318,13 @@ final class MeetingController {
         isStartingMeeting = true
         defer { isStartingMeeting = false }
 
-        // Mutual exclusion with quick dictation
+        // Mutual exclusion with quick dictation, playback, and offline speech readout
         let dictation = DictationController.shared
         if dictation.phase == .recording || dictation.phase == .starting {
             await dictation.stopAndTranscribe()
         }
         dictation.playback.stop()
+        dictation.speechReadout.stop()
 
         let granted = await AudioRecorder.ensureMicrophonePermission()
         guard granted else {

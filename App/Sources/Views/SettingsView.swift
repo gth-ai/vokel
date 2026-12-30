@@ -29,6 +29,19 @@ struct SettingsView: View {
                         }
                     }
 
+                    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+                        Toggle(L10n.tr("settings.auto_speak_translation"), isOn: $controller.autoSpeakTranslation)
+                        Text(L10n.tr("settings.auto_speak_translation_note"))
+                            .font(.caption)
+                            .foregroundStyle(DesignTokens.Colors.inkSecondary)
+                    }
+
+                    Picker(L10n.tr("settings.speech_rate"), selection: $controller.speechRatePreset) {
+                        ForEach(SpeechRatePreset.allCases) { preset in
+                            Text(preset.label).tag(preset)
+                        }
+                    }
+
                     Picker(L10n.tr("settings.speech_engine"), selection: $controller.selectedEngine) {
                         ForEach(SpeechEngineChoice.allCases) { choice in
                             Text(choice.rawValue).tag(choice)

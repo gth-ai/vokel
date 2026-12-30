@@ -32,6 +32,7 @@ final class DictationController {
     let translator = AppleOnDeviceTranslator()
     let contextualRefiner = ContextualRefiner()
     let playback = AudioPlaybackController()
+    let speechReadout = SpeechReadoutController()
     private let translationCoordinator: RealtimeTranslationCoordinator
     private let recorder = AudioRecorder()
     private let cues = SoundCues()
@@ -70,6 +71,12 @@ final class DictationController {
     }
     var autoCopyTarget: AutoCopyTarget {
         didSet { defaults.set(autoCopyTarget.rawValue, forKey: "td.autoCopyTarget") }
+    }
+    var autoSpeakTranslation: Bool {
+        didSet { defaults.set(autoSpeakTranslation, forKey: "td.autoSpeakTranslation") }
+    }
+    var speechRatePreset: SpeechRatePreset {
+        didSet { defaults.set(speechRatePreset.rawValue, forKey: "td.speechRate") }
     }
     var continuationEnabled: Bool {
         didSet { defaults.set(continuationEnabled, forKey: "td.continuation") }
@@ -165,6 +172,8 @@ final class DictationController {
         self.saveAudioEnabled = defaults.object(forKey: "td.saveAudio") as? Bool ?? true
         self.autoCopy = defaults.object(forKey: "td.autoCopy") as? Bool ?? true
         self.autoCopyTarget = savedCopyTarget
+        self.autoSpeakTranslation = defaults.object(forKey: "td.autoSpeakTranslation") as? Bool ?? false
+        self.speechRatePreset = defaults.string(forKey: "td.speechRate").flatMap(SpeechRatePreset.init(rawValue:)) ?? .normal
         self.continuationEnabled = defaults.object(forKey: "td.continuation") as? Bool ?? true
         self.soundsEnabled = defaults.object(forKey: "td.sounds") as? Bool ?? true
         self.hapticsEnabled = defaults.object(forKey: "td.haptics") as? Bool ?? true
@@ -200,6 +209,12 @@ final class DictationController {
                 guard let self, self.phase == .recording else { return }
                 await self.stopAndTranscribe()
             }
+        }
+        playback.onWillStartPlayback = { [weak self] in
+            self?.speechReadout.stop()
+        }
+        speechReadout.onWillStartSpeaking = { [weak self] in
+            self?.playback.stop()
         }
     }
 
@@ -513,6 +528,7 @@ final class DictationController {
         phase = .starting
 
         playback.stop()
+        speechReadout.stop()
         feedbackMessage = nil
         suggestedTerms = []
         lastContextualChanges = []
@@ -936,6 +952,19 @@ final class DictationController {
 
             phase = .idle
             cues.notifySuccess(hapticsEnabled: hapticsEnabled)
+
+            if autoSpeakTranslation,
+               let spokenTranslation = finalTranslation,
+               !spokenTranslation.isEmpty,
+               let targetCode = translationTarget.languageCode,
+               UIApplication.shared.applicationState == .active {
+                speechReadout.speak(
+                    text: spokenTranslation,
+                    languageCode: targetCode,
+                    sourceID: "dictate.translation",
+                    rate: speechRatePreset.rateValue
+                )
+            }
         } catch {
             liveCommittedText = ""
             livePartialText = ""
@@ -1055,8 +1084,41 @@ final class DictationController {
         return recordID
     }
 
+    func toggleSpeakCurrentTranslation() {
+        let text = translatedTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let targetCode = translationTarget.languageCode else { return }
+        speechReadout.toggleSpeak(
+            text: text,
+            languageCode: targetCode,
+            sourceID: "dictate.translation",
+            rate: speechRatePreset.rateValue
+        )
+    }
+
+    func toggleSpeakCurrentTranscript() {
+        let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let code = activeSourceCodeForTranslation ?? effectiveFallbackLanguageCode()
+        speechReadout.toggleSpeak(
+            text: text,
+            languageCode: code,
+            sourceID: "dictate.transcript",
+            rate: speechRatePreset.rateValue
+        )
+    }
+
+    func toggleSpeak(text: String, languageCode: String, sourceID: String) {
+        speechReadout.toggleSpeak(
+            text: text,
+            languageCode: languageCode,
+            sourceID: sourceID,
+            rate: speechRatePreset.rateValue
+        )
+    }
+
     func startNewDictationSession() {
         playback.stop()
+        speechReadout.stop()
         isProgrammaticEdit = true
         transcript = ""
         isProgrammaticEdit = false
@@ -1077,6 +1139,7 @@ final class DictationController {
 
     func loadHistoryRecord(_ record: DictationRecord) {
         playback.stop()
+        speechReadout.stop()
         isProgrammaticEdit = true
         transcript = record.text
         isProgrammaticEdit = false

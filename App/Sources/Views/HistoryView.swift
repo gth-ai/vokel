@@ -174,6 +174,7 @@ struct HistoryView: View {
         ) {
             Button(L10n.tr("history.clear_all.action"), role: .destructive) {
                 controller.playback.stop()
+                controller.speechReadout.stop()
                 controller.history.clearAll()
                 controller.startNewDictationSession()
                 controller.refreshSavedAudioStorage()
@@ -357,6 +358,7 @@ struct HistoryView: View {
         if controller.playback.isPlaying(record.audioFilename) {
             controller.playback.stop()
         }
+        controller.speechReadout.stop()
         meetingController.cancelReportGeneration(for: record.id)
         controller.history.delete(id: record.id)
         if controller.activeRecordID == record.id {

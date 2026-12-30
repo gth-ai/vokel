@@ -522,9 +522,29 @@ struct DictateView: View {
                         .controlSize(.mini)
                 }
                 Spacer(minLength: 0)
+                if hasTranslation && controller.phase == .idle,
+                   let targetCode = controller.translationTarget.languageCode {
+                    let speaking = controller.speechReadout.isSpeaking(sourceID: "dictate.translation")
+                    Button {
+                        controller.toggleSpeakCurrentTranslation()
+                    } label: {
+                        Image(systemName: speaking ? "stop.fill" : "speaker.wave.2.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(speaking ? DesignTokens.Colors.recordingText : DesignTokens.Colors.accentTeal)
+                            .frame(width: DesignTokens.Target.touch, height: DesignTokens.Target.touch)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(
+                        speaking
+                            ? L10n.tr("speech.a11y.stop")
+                            : L10n.tr("speech.a11y.speak_translation", DictationLanguage.displayName(forCode: targetCode))
+                    )
+                    .accessibilityIdentifier("vokel.dictate.speakTranslation")
+                }
             }
-            .padding(.horizontal, DesignTokens.Spacing.lg)
-            .padding(.top, DesignTokens.Spacing.md)
+            .padding(.leading, DesignTokens.Spacing.lg)
+            .padding(.trailing, hasTranslation && controller.phase == .idle ? DesignTokens.Spacing.xs : DesignTokens.Spacing.lg)
+            .padding(.top, hasTranslation && controller.phase == .idle ? DesignTokens.Spacing.xs : DesignTokens.Spacing.md)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
@@ -720,6 +740,30 @@ struct DictateView: View {
                 }
 
                 Menu {
+                    if controller.translationTarget.isEnabled && hasTranslation {
+                        let speakingTr = controller.speechReadout.isSpeaking(sourceID: "dictate.translation")
+                        Button {
+                            controller.toggleSpeakCurrentTranslation()
+                        } label: {
+                            Label(
+                                speakingTr ? L10n.tr("speech.action.stop") : L10n.tr("speech.action.speak_translation"),
+                                systemImage: speakingTr ? "stop.fill" : "speaker.wave.2"
+                            )
+                        }
+                    }
+
+                    let speakingOrig = controller.speechReadout.isSpeaking(sourceID: "dictate.transcript")
+                    Button {
+                        controller.toggleSpeakCurrentTranscript()
+                    } label: {
+                        Label(
+                            speakingOrig ? L10n.tr("speech.action.stop") : L10n.tr("speech.action.speak_transcript"),
+                            systemImage: speakingOrig ? "stop.fill" : "speaker.wave.2"
+                        )
+                    }
+
+                    Divider()
+
                     if controller.translationTarget.isEnabled && hasTranslation {
                         Button {
                             controller.copyCurrentTranscript(silent: false)

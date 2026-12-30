@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import Vokel
 
@@ -1259,5 +1260,101 @@ final class VokelCoreTests: XCTestCase {
         XCTAssertTrue(staleDelivered.isEmpty, "Cancelled worker must not deliver stale translation")
         XCTAssertEqual(freshDelivered.last, "[fr->en] Nouvelle dictée active")
         XCTAssertEqual(freshBusy.last, false, "Worker 2 must finish cleanly without its state clobbered by cancelled worker 1")
+    }
+
+    // MARK: - Offline Voice Readout (AVSpeechSynthesizer)
+
+    @MainActor
+    private final class MockSpeechDriver: SpeechSynthesizerDriver {
+        var onUtteranceFinished: (@MainActor (ObjectIdentifier) -> Void)?
+        var onUtteranceCancelled: (@MainActor (ObjectIdentifier) -> Void)?
+        private(set) var spokenUtterances: [(id: ObjectIdentifier, text: String, rate: Float)] = []
+        private(set) var stopCount = 0
+
+        func speak(_ utterance: AVSpeechUtterance) {
+            spokenUtterances.append((ObjectIdentifier(utterance), utterance.speechString, utterance.rate))
+        }
+
+        func stopImmediate() {
+            stopCount += 1
+        }
+
+        func emitFinished(index: Int) {
+            onUtteranceFinished?(spokenUtterances[index].id)
+        }
+
+        func emitCancelled(index: Int) {
+            onUtteranceCancelled?(spokenUtterances[index].id)
+        }
+    }
+
+    func testSpeechVoiceSelectorPrefersUserRegionalLocaleAndChunkerSplitsCleanly() {
+        XCTAssertEqual(
+            SpeechVoiceSelector.preferredLocaleIdentifier(for: "fr", userPreferredLanguages: ["fr-CA", "en-CA"]),
+            "fr-CA"
+        )
+        XCTAssertEqual(
+            SpeechVoiceSelector.preferredLocaleIdentifier(for: "en", userPreferredLanguages: ["fr-CA", "en-CA"]),
+            "en-CA"
+        )
+        XCTAssertEqual(
+            SpeechVoiceSelector.preferredLocaleIdentifier(for: "es", userPreferredLanguages: ["fr-CA"]),
+            "es-ES"
+        )
+        XCTAssertEqual(
+            SpeechVoiceSelector.preferredLocaleIdentifier(for: "pt", userPreferredLanguages: ["en-US"]),
+            "pt-BR"
+        )
+
+        XCTAssertTrue(SpeechReadoutChunker.split("   \n  ").isEmpty)
+        let longText = (1...12).map { "Phrase numéro \($0) traduite localement sur l'appareil sans aucun serveur distant." }
+            .joined(separator: " ")
+        let chunks = SpeechReadoutChunker.split(longText, maxCharacters: 220)
+        XCTAssertGreaterThanOrEqual(chunks.count, 4)
+        for chunk in chunks {
+            XCTAssertLessThanOrEqual(chunk.count, 220)
+        }
+        XCTAssertEqual(chunks.joined(separator: " "), longText)
+    }
+
+    @MainActor
+    func testSpeechReadoutControllerHandlesToggleMutualExclusionAndStaleCancelRace() {
+        let driver = MockSpeechDriver()
+        let readout = SpeechReadoutController(driver: driver, manageAudioSession: false)
+
+        var willStartCalls = 0
+        readout.onWillStartSpeaking = { willStartCalls += 1 }
+
+        // 1. Start speaking multi-chunk text A
+        let textA = String(repeating: "Bonjour tout le monde depuis Moncton. ", count: 20)
+        readout.toggleSpeak(text: textA, languageCode: "fr", sourceID: "dictate.translation", rate: SpeechRatePreset.slow.rateValue)
+        XCTAssertTrue(readout.isSpeaking)
+        XCTAssertTrue(readout.isSpeaking(sourceID: "dictate.translation"))
+        XCTAssertEqual(willStartCalls, 1)
+        XCTAssertGreaterThanOrEqual(driver.spokenUtterances.count, 2)
+        XCTAssertEqual(driver.spokenUtterances[0].rate, SpeechRatePreset.slow.rateValue, accuracy: 0.001)
+
+        // 2. Rapidly switch to source B before source A finishes; delayed didCancel from A MUST NOT clobber B!
+        let aUtteranceIndex = 0
+        readout.toggleSpeak(text: "Hello from Vokel.", languageCode: "en", sourceID: "detail.translation.1", rate: SpeechRatePreset.fast.rateValue)
+        let bUtteranceIndex = driver.spokenUtterances.count - 1
+        XCTAssertTrue(readout.isSpeaking(sourceID: "detail.translation.1"))
+        XCTAssertFalse(readout.isSpeaking(sourceID: "dictate.translation"))
+
+        driver.emitCancelled(index: aUtteranceIndex)
+        XCTAssertTrue(readout.isSpeaking, "Delayed didCancel from previous speech generation must not stop active session B")
+        XCTAssertTrue(readout.isSpeaking(sourceID: "detail.translation.1"))
+
+        // 3. Completing B's utterance resets speaking state cleanly
+        driver.emitFinished(index: bUtteranceIndex)
+        XCTAssertFalse(readout.isSpeaking)
+        XCTAssertNil(readout.activeSourceID)
+
+        // 4. Tapping toggleSpeak on an already-speaking source stops it immediately
+        readout.toggleSpeak(text: "Hola mundo.", languageCode: "es", sourceID: "dictate.translation")
+        XCTAssertTrue(readout.isSpeaking(sourceID: "dictate.translation"))
+        readout.toggleSpeak(text: "Hola mundo.", languageCode: "es", sourceID: "dictate.translation")
+        XCTAssertFalse(readout.isSpeaking)
+        XCTAssertNil(readout.activeSourceID)
     }
 }

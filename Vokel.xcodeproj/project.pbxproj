@@ -45,6 +45,7 @@
 		A606FA24ECF5F88A30951594 /* AcadieMarkView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486A6CC8B4FAEECC40282257 /* AcadieMarkView.swift */; };
 		B218FBC4649B13DF738F8F4D /* HistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0D23C9C1C2649BA374414BF /* HistoryView.swift */; };
 		BB227DCF45F31D27961E03BE /* RecordDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E1F62908965CCE4300DF7F5 /* RecordDetailView.swift */; };
+		C2B6F3297CDC73AB7E8A18C4 /* SpeechReadoutController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC58FE25F1F9D2642B709BDA /* SpeechReadoutController.swift */; };
 		C42D8D86BBC3F0D40D8D3463 /* VokelControls.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 70B2E5F031688D09DACFD91F /* VokelControls.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		C55BBCB50C92E578B7296B3D /* MeetingReportGenerator.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBFD394904722A24571F55D /* MeetingReportGenerator.swift */; };
 		C637E6B54E82D546DE79C68C /* OpenVokelDictationIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4482DCA05DE0844808DAD25 /* OpenVokelDictationIntent.swift */; };
@@ -139,6 +140,7 @@
 		98B2986AF1BD83FAF3E4FE69 /* VokelTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = VokelTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		9DBEBB29499942A70A5D0CD5 /* L10n.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = L10n.swift; sourceTree = "<group>"; };
 		A6FF50B298F34D17EECE15A4 /* TinyASRParallel.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TinyASRParallel.h; sourceTree = "<group>"; };
+		AC58FE25F1F9D2642B709BDA /* SpeechReadoutController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechReadoutController.swift; sourceTree = "<group>"; };
 		AD4949290D601BB7A370E2F5 /* MeetingSetupSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingSetupSheet.swift; sourceTree = "<group>"; };
 		AEB3C449D0CD8DD6DD6EE763 /* DictationController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictationController.swift; sourceTree = "<group>"; };
 		B40209F6EA9320093033371A /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
@@ -247,6 +249,7 @@
 				55930AF9FE934C00EF13ED2A /* MeetingController.swift */,
 				BBBFD394904722A24571F55D /* MeetingReportGenerator.swift */,
 				C40C0FF6FE6D5C7D9430906B /* SoundCues.swift */,
+				AC58FE25F1F9D2642B709BDA /* SpeechReadoutController.swift */,
 				768ACC3C32BC70259160E346 /* TextComparison.swift */,
 				F4098BE065525297494A4651 /* TinyASRBridge.swift */,
 				25204C4D52866E982BE5D656 /* TinyASRParallel.c */,
@@ -577,6 +580,7 @@
 				50F97BA11B7B862D09071DB0 /* RootTabView.swift in Sources */,
 				85D160474E8E310DEA94FDE9 /* SettingsView.swift in Sources */,
 				95696F01E0129CD38C3EDBB1 /* SoundCues.swift in Sources */,
+				C2B6F3297CDC73AB7E8A18C4 /* SpeechReadoutController.swift in Sources */,
 				91447E79ED95829AA93AD2A6 /* TextComparison.swift in Sources */,
 				86B568E7D6027C17BFF4A97B /* TinyASRBridge.swift in Sources */,
 				98D1B2DD49B983AEDDE61804 /* TinyASRParallel.c in Sources */,

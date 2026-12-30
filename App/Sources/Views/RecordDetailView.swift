@@ -179,6 +179,19 @@ struct RecordDetailView: View {
                 .accessibilityLabel(L10n.tr("detail.a11y.share_export"))
 
                 Menu {
+                    let speakID = activeSpeakSourceID(for: record)
+                    let isSpeakingPane = controller.speechReadout.isSpeaking(sourceID: speakID)
+                    Button {
+                        toggleSpeakActivePane(for: record)
+                    } label: {
+                        Label(
+                            isSpeakingPane ? L10n.tr("speech.action.stop") : L10n.tr("speech.action.speak_active"),
+                            systemImage: isSpeakingPane ? "stop.fill" : "speaker.wave.2"
+                        )
+                    }
+
+                    Divider()
+
                     Button {
                         renameDraft = record.title ?? ""
                         showingRenameAlert = true
@@ -257,6 +270,7 @@ struct RecordDetailView: View {
                 if controller.playback.isPlaying(record.audioFilename) {
                     controller.playback.stop()
                 }
+                controller.speechReadout.stop()
                 meetingController.cancelReportGeneration(for: record.id)
                 controller.history.delete(id: record.id)
                 if controller.activeRecordID == record.id {
@@ -652,6 +666,8 @@ struct RecordDetailView: View {
     private func translationPane(for record: DictationRecord) -> some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
             if let target = record.targetLanguageCode {
+                let speakID = "detail.translation.\(record.id.uuidString)"
+                let speaking = controller.speechReadout.isSpeaking(sourceID: speakID)
                 HStack(spacing: DesignTokens.Spacing.xs) {
                     Image(systemName: "translate")
                         .font(.caption.weight(.semibold))
@@ -661,6 +677,26 @@ struct RecordDetailView: View {
                         .fontDesign(.monospaced)
                         .tracking(1.0)
                         .foregroundStyle(DesignTokens.Colors.accentTeal)
+                    Spacer(minLength: 0)
+                    Button {
+                        controller.toggleSpeak(
+                            text: record.translatedText ?? "",
+                            languageCode: target,
+                            sourceID: speakID
+                        )
+                    } label: {
+                        Image(systemName: speaking ? "stop.fill" : "speaker.wave.2.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(speaking ? DesignTokens.Colors.recordingText : DesignTokens.Colors.accentTeal)
+                            .frame(width: DesignTokens.Target.touch, height: DesignTokens.Target.touch)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(
+                        speaking
+                            ? L10n.tr("speech.a11y.stop")
+                            : L10n.tr("speech.a11y.speak_translation", DictationLanguage.displayName(forCode: target))
+                    )
+                    .accessibilityIdentifier("vokel.detail.speakTranslation")
                 }
             }
             Text(record.translatedText ?? "")
@@ -708,7 +744,48 @@ struct RecordDetailView: View {
         }
     }
 
-    // MARK: - Copy & Share Helpers
+    // MARK: - Copy, Share & Voice Readout Helpers
+
+    private func activeSpeakSourceID(for record: DictationRecord) -> String {
+        switch activePane {
+        case .report: return "detail.report.\(record.id.uuidString)"
+        case .transcript: return "detail.transcript.\(record.id.uuidString)"
+        case .translation: return "detail.translation.\(record.id.uuidString)"
+        }
+    }
+
+    private func toggleSpeakActivePane(for record: DictationRecord) {
+        let sourceID = activeSpeakSourceID(for: record)
+        switch activePane {
+        case .translation:
+            let text = record.translatedText ?? record.text
+            let lang = record.targetLanguageCode ?? record.languageCode
+            controller.toggleSpeak(text: text, languageCode: lang, sourceID: sourceID)
+        case .report:
+            if let report = record.meetingReport {
+                var sections: [String] = []
+                if !report.executiveSummary.isEmpty {
+                    sections.append(report.executiveSummary)
+                }
+                if !report.keyPoints.isEmpty {
+                    sections.append(report.keyPoints.joined(separator: ". "))
+                }
+                if !report.decisions.isEmpty {
+                    sections.append(report.decisions.joined(separator: ". "))
+                }
+                let spoken = sections.joined(separator: "\n\n")
+                controller.toggleSpeak(
+                    text: spoken.isEmpty ? record.text : spoken,
+                    languageCode: record.languageCode,
+                    sourceID: sourceID
+                )
+            } else {
+                controller.toggleSpeak(text: record.text, languageCode: record.languageCode, sourceID: sourceID)
+            }
+        case .transcript:
+            controller.toggleSpeak(text: record.text, languageCode: record.languageCode, sourceID: sourceID)
+        }
+    }
 
     private func activeShareText(for record: DictationRecord) -> String {
         switch activePane {

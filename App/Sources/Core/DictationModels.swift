@@ -156,6 +156,30 @@ enum AppThemeMode: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+enum SpeechRatePreset: String, CaseIterable, Identifiable, Codable {
+    case slow
+    case normal
+    case fast
+
+    var id: String { rawValue }
+
+    var rateValue: Float {
+        switch self {
+        case .slow: return 0.42
+        case .normal: return 0.50
+        case .fast: return 0.57
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .slow: return L10n.tr("settings.speech_rate.slow")
+        case .normal: return L10n.tr("settings.speech_rate.normal")
+        case .fast: return L10n.tr("settings.speech_rate.fast")
+        }
+    }
+}
+
 enum RecordingKind: String, Codable, Equatable, Sendable {
     case dictation
     case meeting

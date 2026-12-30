@@ -593,6 +593,7 @@ final class AudioPlaybackController: NSObject, AVAudioPlayerDelegate {
     private(set) var isPlaying = false
     private(set) var currentTime: TimeInterval = 0
     private(set) var duration: TimeInterval = 0
+    var onWillStartPlayback: (() -> Void)?
     private var player: AVAudioPlayer?
     private var timer: Timer?
 
@@ -635,6 +636,7 @@ final class AudioPlaybackController: NSObject, AVAudioPlayerDelegate {
     }
 
     func play(filename: String, from offset: TimeInterval) {
+        onWillStartPlayback?()
         let clampedOffset = max(0, offset)
         if loadedFilename == filename, let existing = player {
             existing.currentTime = min(clampedOffset, max(0, existing.duration - 0.1))
@@ -714,6 +716,7 @@ final class AudioPlaybackController: NSObject, AVAudioPlayerDelegate {
     }
 
     private func resumeExisting(_ existing: AVAudioPlayer) {
+        onWillStartPlayback?()
         sessionQueue.async { [weak self] in
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [])
             try? AVAudioSession.sharedInstance().setActive(true)
