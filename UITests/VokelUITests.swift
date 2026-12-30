@@ -99,5 +99,55 @@ final class VokelUITests: XCTestCase {
         tapTab(at: 2, candidates: ["Settings", "Réglages", "Ajustes", "Einstellungen", "Impostazioni", "Ajustes"], in: app)
         sleep(1)
         capture("06_reglages")
+
+        // 6. Enable bilingual translation on Dictate, arm Vokel Keyboard from Settings, and assert zero safe-area overlap
+        let armButton = app.buttons["vokel.settings.keyboardArmButton"].firstMatch
+        let list = app.collectionViews.firstMatch
+        for _ in 0..<6 where !armButton.isHittable {
+            if list.exists { list.swipeUp() } else { app.swipeUp() }
+        }
+        XCTAssertTrue(armButton.waitForExistence(timeout: 3), "Expected Vokel Keyboard arm button in Settings")
+
+        // Ensure English translation is also enabled in Settings if visible, or arm keyboard directly
+        armButton.tap()
+        let stopBannerBtn = app.buttons["vokel.dictate.keyboardStopButton"].firstMatch
+        tapTab(at: 0, candidates: ["Dictate", "Dicter", "Dictar", "Diktieren", "Detta", "Ditar"], in: app)
+
+        // Enable English translation on Dictate to reproduce the exact bilingual + armed-banner layout
+        let targetMenu = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ OR label CONTAINS[c] %@", "Traduire", "Translate")).firstMatch
+        if targetMenu.waitForExistence(timeout: 2) && targetMenu.isHittable {
+            targetMenu.tap()
+            let englishOption = app.buttons["English"].firstMatch
+            if englishOption.waitForExistence(timeout: 2) && englishOption.isHittable {
+                englishOption.tap()
+            }
+        }
+
+        let banner = app.otherElements["vokel.dictate.keyboardBanner"].firstMatch
+        if banner.waitForExistence(timeout: 4) {
+            capture("07_dicter_keyboard_armed")
+            let navBar = app.navigationBars.firstMatch
+            let tabBar = app.tabBars.firstMatch
+            let langBar = app.otherElements["vokel.dictate.languageBar"].firstMatch
+            XCTAssertTrue(langBar.exists, "Language bar must remain present")
+            XCTAssertLessThan(banner.frame.height, 90, "Keyboard armed banner must stay compact (got \(banner.frame.height) pt)")
+            if navBar.exists {
+                XCTAssertGreaterThanOrEqual(
+                    langBar.frame.minY,
+                    navBar.frame.maxY - 2,
+                    "Language bar must never overlap the navigation bar while keyboard banner is active"
+                )
+            }
+            if tabBar.exists && tabBar.frame.minY > app.frame.midY {
+                XCTAssertLessThanOrEqual(
+                    dictateButton.frame.maxY,
+                    tabBar.frame.minY + 2,
+                    "Mic button must never overlap the bottom tab bar while keyboard banner is active"
+                )
+            }
+            if stopBannerBtn.exists && stopBannerBtn.isHittable {
+                stopBannerBtn.tap()
+            }
+        }
     }
 }

@@ -173,6 +173,7 @@ struct SettingsView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(keyboardServer.isArmed ? DesignTokens.Colors.surfaceSecondary : DesignTokens.Colors.accent)
+                            .accessibilityIdentifier("vokel.settings.keyboardArmButton")
 
                             if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
                                 Button {

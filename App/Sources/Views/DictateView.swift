@@ -36,57 +36,67 @@ struct DictateView: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                DesignTokens.Colors.background.ignoresSafeArea()
+            GeometryReader { geo in
+                let useScrollLayout = dynamicTypeSize.isAccessibilitySize || geo.size.height < 520
 
-                if dynamicTypeSize.isAccessibilitySize {
-                    VStack(spacing: 0) {
-                        ScrollView {
-                            VStack(spacing: DesignTokens.Spacing.lg) {
-                                languageBar
-                                statusOrErrorBanner
-                                workspaceCard
-                                    .frame(minHeight: controller.translationTarget.isEnabled
-                                           ? DesignTokens.Target.minAccessibilitySplitHeight
-                                           : DesignTokens.Target.minAccessibilityEditorHeight)
-                                if hasTranscript && controller.phase != .recording && !editorFocused {
-                                    primaryActionBar
+                ZStack {
+                    DesignTokens.Colors.background.ignoresSafeArea()
+
+                    if useScrollLayout {
+                        VStack(spacing: 0) {
+                            ScrollView {
+                                VStack(spacing: DesignTokens.Spacing.md) {
+                                    languageBar
+                                    statusOrErrorBanner
+                                    workspaceCard(scrollableParent: true)
+                                        .frame(minHeight: controller.translationTarget.isEnabled
+                                               ? DesignTokens.Target.minAccessibilitySplitHeight
+                                               : DesignTokens.Target.minAccessibilityEditorHeight)
+                                    if hasTranscript && controller.phase != .recording && !editorFocused {
+                                        primaryActionBar
+                                    }
                                 }
-                            }
-                            .padding(.horizontal, DesignTokens.Spacing.lg)
-                            .padding(.top, DesignTokens.Spacing.sm)
-                            .padding(.bottom, DesignTokens.Spacing.lg)
-                        }
-                        if !editorFocused {
-                            Divider().overlay(DesignTokens.Colors.border)
-                            recordDock
                                 .padding(.horizontal, DesignTokens.Spacing.lg)
-                                .padding(.vertical, DesignTokens.Spacing.md)
-                                .frame(maxWidth: .infinity)
-                                .background(DesignTokens.Colors.background)
+                                .padding(.top, DesignTokens.Spacing.xs)
+                                .padding(.bottom, DesignTokens.Spacing.md)
+                            }
+                            if !editorFocused {
+                                Divider().overlay(DesignTokens.Colors.border)
+                                recordDock
+                                    .padding(.horizontal, DesignTokens.Spacing.lg)
+                                    .padding(.vertical, DesignTokens.Spacing.sm)
+                                    .frame(maxWidth: .infinity)
+                                    .background(DesignTokens.Colors.background)
+                            }
                         }
+                        .frame(maxWidth: DesignTokens.Target.readableMaxWidth, maxHeight: .infinity)
+                    } else {
+                        VStack(spacing: DesignTokens.Spacing.md) {
+                            languageBar
+                            statusOrErrorBanner
+                            workspaceCard(scrollableParent: false)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .layoutPriority(1)
+                            if hasTranscript && controller.phase != .recording && !editorFocused {
+                                primaryActionBar
+                            }
+                            if !editorFocused {
+                                recordDock
+                            }
+                        }
+                        .padding(.horizontal, isWideLayout ? DesignTokens.Spacing.xxl : DesignTokens.Spacing.lg)
+                        .padding(.top, DesignTokens.Spacing.xs)
+                        .padding(.bottom, DesignTokens.Spacing.md)
+                        .frame(
+                            maxWidth: isWideLayout && controller.translationTarget.isEnabled
+                                ? DesignTokens.Target.wideReadableMaxWidth
+                                : DesignTokens.Target.readableMaxWidth,
+                            maxHeight: .infinity,
+                            alignment: .top
+                        )
                     }
-                    .frame(maxWidth: DesignTokens.Target.readableMaxWidth)
-                } else {
-                    VStack(spacing: DesignTokens.Spacing.lg) {
-                        languageBar
-                        statusOrErrorBanner
-                        workspaceCard
-                            .layoutPriority(1)
-                        if hasTranscript && controller.phase != .recording && !editorFocused {
-                            primaryActionBar
-                        }
-                        if !editorFocused {
-                            recordDock
-                        }
-                    }
-                    .padding(.horizontal, isWideLayout ? DesignTokens.Spacing.xxl : DesignTokens.Spacing.lg)
-                    .padding(.top, DesignTokens.Spacing.sm)
-                    .padding(.bottom, DesignTokens.Spacing.lg)
-                    .frame(maxWidth: isWideLayout && controller.translationTarget.isEnabled
-                           ? DesignTokens.Target.wideReadableMaxWidth
-                           : DesignTokens.Target.readableMaxWidth)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .navigationTitle(L10n.tr("app.name"))
             .navigationBarTitleDisplayMode(.inline)
@@ -166,6 +176,8 @@ struct DictateView: View {
             }
             targetLanguageMenu
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("vokel.dictate.languageBar")
     }
 
     private var sourceLanguageMenu: some View {
@@ -353,44 +365,111 @@ struct DictateView: View {
             let mins = max(0, keyboardServer.remainingStandbySeconds) / 60
             let secs = max(0, keyboardServer.remainingStandbySeconds) % 60
             let clock = String(format: "%d:%02d", mins, secs)
-            AdaptiveRow(spacing: DesignTokens.Spacing.sm) {
-                HStack(alignment: .top, spacing: DesignTokens.Spacing.sm) {
-                    Image(systemName: "keyboard.badge.ellipsis")
-                        .foregroundStyle(DesignTokens.Colors.accentTeal)
-                    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-                        Text(L10n.tr("keyboard.banner.title", clock))
+            keyboardArmedBanner(clock: clock)
+        }
+    }
+
+    @ViewBuilder
+    private func keyboardArmedBanner(clock: String) -> some View {
+        let titleText = L10n.tr("keyboard.banner.title", clock)
+        let stopLabel = L10n.tr("keyboard.banner.stop")
+
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+                    HStack(spacing: DesignTokens.Spacing.sm) {
+                        Image(systemName: "keyboard.badge.ellipsis")
+                            .foregroundStyle(DesignTokens.Colors.accentTeal)
+                            .accessibilityHidden(true)
+                        Text(titleText)
                             .font(.footnote.weight(.semibold))
+                            .monospacedDigit()
                             .foregroundStyle(DesignTokens.Colors.inkPrimary)
-                        Text(L10n.tr("keyboard.banner.subtitle"))
-                            .font(.caption)
-                            .foregroundStyle(DesignTokens.Colors.inkSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    Button(stopLabel) {
+                        Task { await keyboardServer.disarmSession() }
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: DesignTokens.Target.touch)
+                    .accessibilityIdentifier("vokel.dictate.keyboardStopButton")
                 }
-                Spacer(minLength: 0)
-                Button(L10n.tr("keyboard.banner.stop")) {
-                    Task { await keyboardServer.disarmSession() }
+                .padding(DesignTokens.Spacing.md)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: DesignTokens.Spacing.sm) {
+                        Image(systemName: "keyboard.badge.ellipsis")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DesignTokens.Colors.accentTeal)
+                            .accessibilityHidden(true)
+                        Text(titleText)
+                            .font(.footnote.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(DesignTokens.Colors.inkPrimary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: DesignTokens.Spacing.xs)
+                        keyboardStopPillButton(stopLabel)
+                    }
+                    .padding(.horizontal, DesignTokens.Spacing.md)
+                    .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.touch, alignment: .leading)
+
+                    HStack(spacing: DesignTokens.Spacing.sm) {
+                        Image(systemName: "keyboard.badge.ellipsis")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DesignTokens.Colors.accentTeal)
+                            .accessibilityHidden(true)
+                        Text(titleText)
+                            .font(.footnote.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(DesignTokens.Colors.inkPrimary)
+                            .lineLimit(2)
+                        Spacer(minLength: DesignTokens.Spacing.xs)
+                        keyboardStopPillButton(stopLabel)
+                    }
+                    .padding(.horizontal, DesignTokens.Spacing.md)
+                    .padding(.vertical, DesignTokens.Spacing.xs)
+                    .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.touch, alignment: .leading)
                 }
-                .font(.footnote.weight(.semibold))
-                .buttonStyle(.bordered)
-                .frame(minHeight: DesignTokens.Target.touch)
             }
-            .padding(DesignTokens.Spacing.md)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                DesignTokens.Colors.accentTeal.opacity(DesignTokens.Opacity.subtleFill),
-                in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
-                    .stroke(DesignTokens.Colors.accentTeal.opacity(DesignTokens.Opacity.borderAccent), lineWidth: 1)
-            )
         }
+        .background(
+            DesignTokens.Colors.accentTeal.opacity(DesignTokens.Opacity.subtleFill),
+            in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+                .stroke(DesignTokens.Colors.accentTeal.opacity(DesignTokens.Opacity.borderAccent), lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityHint(L10n.tr("keyboard.banner.subtitle"))
+        .accessibilityIdentifier("vokel.dictate.keyboardBanner")
+    }
+
+    private func keyboardStopPillButton(_ title: String) -> some View {
+        Button {
+            Task { await keyboardServer.disarmSession() }
+        } label: {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(DesignTokens.Colors.inkPrimary)
+                .padding(.horizontal, DesignTokens.Spacing.md)
+                .padding(.vertical, DesignTokens.Spacing.xs)
+                .background(DesignTokens.Colors.surfaceSecondary, in: Capsule())
+                .overlay(Capsule().stroke(DesignTokens.Colors.border, lineWidth: 1))
+                .frame(minWidth: DesignTokens.Target.touch, minHeight: DesignTokens.Target.touch)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityIdentifier("vokel.dictate.keyboardStopButton")
     }
 
     // MARK: - Unified Workspace Card (Stacked on iPhone, Side-by-Side on iPad Regular)
 
-    private var workspaceCard: some View {
+    private func workspaceCard(scrollableParent: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if controller.translationTarget.isEnabled && !editorFocused && isWideLayout {
                 HStack(alignment: .top, spacing: 0) {
@@ -402,13 +481,16 @@ struct DictateView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                let paneMinHeight: CGFloat = scrollableParent
+                    ? DesignTokens.Target.minEditorHeight
+                    : 76
                 transcriptPane
-                    .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.minEditorHeight, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, minHeight: paneMinHeight, maxHeight: .infinity)
 
                 if controller.translationTarget.isEnabled && !editorFocused {
                     Divider().overlay(DesignTokens.Colors.border)
                     translationPane
-                        .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.minEditorHeight, maxHeight: .infinity)
+                        .frame(maxWidth: .infinity, minHeight: paneMinHeight, maxHeight: .infinity)
                 }
             }
 
@@ -472,18 +554,20 @@ struct DictateView: View {
         } else {
             ZStack(alignment: .topLeading) {
                 if !hasTranscript && !editorFocused {
-                    VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+                    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
                         Text(L10n.tr("dictate.ready.title"))
                             .font(.title2.weight(.semibold))
                             .foregroundStyle(DesignTokens.Colors.inkPrimary)
+                            .lineLimit(1)
                         Text(controller.translationTarget.isEnabled
                              ? L10n.tr("dictate.ready.bilingual", controller.selectedLanguage.displayName, controller.translationTarget.displayName)
                              : L10n.tr("dictate.ready.body"))
-                            .font(.body)
+                            .font(.subheadline)
                             .foregroundStyle(DesignTokens.Colors.inkSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(3)
                     }
-                    .padding(DesignTokens.Spacing.lg)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(DesignTokens.Spacing.md)
                     .allowsHitTesting(false)
                 }
 
