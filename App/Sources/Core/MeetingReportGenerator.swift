@@ -2,6 +2,7 @@ import Foundation
 import FoundationModels
 import os
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 enum MeetingReportError: LocalizedError, Equatable {
@@ -12,6 +13,7 @@ enum MeetingReportError: LocalizedError, Equatable {
     case rateLimited
     case timedOut
     case inferenceStalled
+    case transientBackend(String)
 
     var errorDescription: String? {
         switch self {
@@ -29,6 +31,8 @@ enum MeetingReportError: LocalizedError, Equatable {
             return L10n.tr("error.meeting.timed_out")
         case .inferenceStalled:
             return L10n.tr("error.meeting.inference_stalled")
+        case .transientBackend(let detail):
+            return detail.isEmpty ? L10n.tr("error.meeting.rate_limited") : detail
         }
     }
 }
@@ -736,9 +740,46 @@ actor AppleFoundationMeetingBackend: MeetingSummarizerBackend {
         SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
     }
 
-    private nonisolated static func mapFoundationError(_ error: Error) -> Error {
+    nonisolated static func mapFoundationError(_ error: Error) -> Error {
         if error is MeetingReportError || error is CancellationError {
             return error
+        }
+        // Check NSError + NSUnderlyingErrorKey chain FIRST so Apple Intelligence safety/asset daemon
+        // failures (notably `com.apple.SensitiveContentAnalysisML` code 15) are recognized as
+        // `.transientBackend` even when wrapped inside `LanguageModelSession.GenerationError`.
+        var cursor: NSError? = error as NSError
+        var depth = 0
+        while let nsErr = cursor, depth < 6 {
+            let domain = nsErr.domain.lowercased()
+            if domain.contains("sensitivecontentanalysis")
+                || domain.contains("unifiedassetframework")
+                || domain.contains("generativeerror")
+                || domain.contains("modelcatalog") {
+                return MeetingReportError.transientBackend(error.localizedDescription)
+            }
+            cursor = nsErr.userInfo[NSUnderlyingErrorKey] as? NSError
+            depth += 1
+        }
+        let rawDesc = "\(error) \(error.localizedDescription)".lowercased()
+        if rawDesc.contains("sensitivecontentanalysis") || rawDesc.contains("unifiedassetframework") {
+            return MeetingReportError.transientBackend(error.localizedDescription)
+        }
+        // Native iOS 26 LanguageModelSession.GenerationError mapping.
+        if let genErr = error as? LanguageModelSession.GenerationError {
+            switch genErr {
+            case .guardrailViolation, .refusal:
+                return MeetingReportError.safetyFiltered
+            case .exceededContextWindowSize, .decodingFailure:
+                return MeetingReportError.contextExceeded
+            case .rateLimited, .concurrentRequests:
+                return MeetingReportError.rateLimited
+            case .assetsUnavailable:
+                return MeetingReportError.transientBackend(genErr.localizedDescription)
+            case .unsupportedGuide, .unsupportedLanguageOrLocale:
+                return MeetingReportError.modelUnavailable(genErr.localizedDescription)
+            @unknown default:
+                break
+            }
         }
         if #available(iOS 27.0, *), let lmErr = error as? LanguageModelError {
             switch lmErr {
@@ -749,17 +790,16 @@ actor AppleFoundationMeetingBackend: MeetingSummarizerBackend {
             case .rateLimited, .timeout:
                 return MeetingReportError.rateLimited
             default:
-                return error
+                break
             }
         }
-        let desc = "\(error) \(error.localizedDescription)".lowercased()
-        if desc.contains("guardrail") || desc.contains("safety") || desc.contains("refusal") {
+        if rawDesc.contains("guardrail") || rawDesc.contains("safety") || rawDesc.contains("refusal") {
             return MeetingReportError.safetyFiltered
         }
-        if desc.contains("context") && desc.contains("exceed") {
+        if rawDesc.contains("context") && rawDesc.contains("exceed") {
             return MeetingReportError.contextExceeded
         }
-        if (desc.contains("rate") && desc.contains("limit")) || desc.contains("throttl") || desc.contains("timeout") || desc.contains("concurrent") {
+        if (rawDesc.contains("rate") && rawDesc.contains("limit")) || rawDesc.contains("throttl") || rawDesc.contains("timeout") || rawDesc.contains("concurrent") {
             return MeetingReportError.rateLimited
         }
         return error
@@ -1183,9 +1223,13 @@ actor AppleFoundationMeetingBackend: MeetingSummarizerBackend {
             throw CancellationError()
         } catch {
             let mapped = Self.mapFoundationError(error)
-            if let reportErr = mapped as? MeetingReportError,
-               reportErr == .rateLimited || reportErr == .inferenceStalled {
-                throw reportErr
+            if let reportErr = mapped as? MeetingReportError {
+                switch reportErr {
+                case .rateLimited, .inferenceStalled, .transientBackend:
+                    throw reportErr
+                default:
+                    break
+                }
             }
             return fallback
         }
@@ -1362,13 +1406,15 @@ final class MeetingReportGenerator: Sendable {
     private let maxReductionFanIn: Int
     private let maxReductionDigestCharacters: Int
     private let retryBaseDelayMilliseconds: UInt64
+    private let isForegroundCheck: @Sendable () async -> Bool
 
     init(
         backend: (any MeetingSummarizerBackend)? = nil,
         maxChunkCharacters: Int = 2600,
         maxReductionFanIn: Int = 6,
         maxReductionDigestCharacters: Int = 3000,
-        retryBaseDelayMilliseconds: UInt64 = 800
+        retryBaseDelayMilliseconds: UInt64 = 2000,
+        isForegroundCheck: (@Sendable () async -> Bool)? = nil
     ) {
         if let backend {
             self.backend = backend
@@ -1379,6 +1425,9 @@ final class MeetingReportGenerator: Sendable {
         self.maxReductionFanIn = max(2, maxReductionFanIn)
         self.maxReductionDigestCharacters = max(1200, maxReductionDigestCharacters)
         self.retryBaseDelayMilliseconds = retryBaseDelayMilliseconds
+        self.isForegroundCheck = isForegroundCheck ?? {
+            await MainActor.run { UIApplication.shared.applicationState == .active }
+        }
     }
 
     func availability(for languageCode: String) -> ContextRefinerAvailability {
@@ -1620,8 +1669,8 @@ final class MeetingReportGenerator: Sendable {
         onBaselineReady: (@Sendable (Int, Int) async -> Void)? = nil,
         onProgress: @escaping @Sendable (Int, Int) async -> Void
     ) async throws -> MeetingReportGenerationResult {
-        // Adaptive chunk sizing for multi-hour meetings (~2x faster while staying safely inside the 4,096-token window;
-        // extractChunkResilient still halves automatically if any dense chunk triggers contextExceeded or timedOut).
+        // Adaptive chunk sizing for multi-hour meetings (~3,200 chars stays well below Apple's 300M
+        // safety classifier token ceiling even for dense French text while cutting chunk count significantly).
         let speechCharCount: Int = {
             if let segs = segments, !segs.isEmpty {
                 return segs.filter(\.isSpeech).reduce(0) { $0 + $1.text.count }
@@ -1629,7 +1678,7 @@ final class MeetingReportGenerator: Sendable {
             return transcript.count
         }()
         let isLongTranscript = speechCharCount >= 20_000
-        let effectiveChunkCharacters = (maxChunkCharacters == 2600 && isLongTranscript) ? 4_200 : maxChunkCharacters
+        let effectiveChunkCharacters = (maxChunkCharacters == 2600 && isLongTranscript) ? 3_200 : maxChunkCharacters
         let effectiveFanIn = (maxReductionFanIn == 6 && isLongTranscript) ? 8 : maxReductionFanIn
 
         let timedChunks = Self.buildTimedChunks(
@@ -1676,6 +1725,7 @@ final class MeetingReportGenerator: Sendable {
         var sawSafetyFilter = false
         var leafProcessed = 0
         var leafSkipped = 0
+        var consecutiveTransientSkips = 0
         var deterministicFallbackCount = 0
         var previousSummaryHint: String? = nil
         var startChunkIndex = 0
@@ -1695,6 +1745,7 @@ final class MeetingReportGenerator: Sendable {
             leafProcessed = cp.leafProcessed
             leafSkipped = cp.leafSkipped
             sawSafetyFilter = cp.sawSafetyFilter
+            consecutiveTransientSkips = cp.consecutiveTransientSkips
             deterministicFallbackCount = cp.deterministicFallbacks
             previousSummaryHint = cp.previousSummaryHint
             startChunkIndex = min(cp.nextChunkIndex, timedChunks.count)
@@ -1725,6 +1776,7 @@ final class MeetingReportGenerator: Sendable {
                 leafProcessed: leafProcessed,
                 leafSkipped: leafSkipped,
                 sawSafetyFilter: sawSafetyFilter,
+                consecutiveTransientSkips: consecutiveTransientSkips,
                 deterministicFallbacks: deterministicFallbackCount,
                 previousSummaryHint: previousSummaryHint,
                 updatedAt: Date()
@@ -1747,6 +1799,16 @@ final class MeetingReportGenerator: Sendable {
                 depth: 0,
                 sawSafetyFilter: &sawSafetyFilter
             )
+            // Guard against systemic foreground outage skipping every remaining chunk and destroying the checkpoint:
+            // track transient-backend skips independently of prior safetyFilter flags and persist across resume.
+            if outcome.results.isEmpty && outcome.hadTransientSkip {
+                consecutiveTransientSkips += 1
+                if consecutiveTransientSkips >= 3 {
+                    throw MeetingReportError.transientBackend(L10n.tr("error.meeting.rate_limited"))
+                }
+            } else if !outcome.results.isEmpty {
+                consecutiveTransientSkips = 0
+            }
 
             // Stamp segment-exact timestamp onto facts & actions.
             // Fill fact.speaker from singleChunkSpeaker ONLY if every speech segment in the chunk belonged to that speaker,
@@ -1877,12 +1939,25 @@ final class MeetingReportGenerator: Sendable {
                     continue
                 }
                 try Task.checkCancellation()
-                let summary = try await withRateLimitRetry {
-                    try await self.backend.synthesizeParticipant(
+                let summary: ParticipantSummary
+                do {
+                    summary = try await withRateLimitRetry {
+                        try await self.backend.synthesizeParticipant(
+                            name: bucket.name,
+                            isConfirmed: bucket.isConfirmed,
+                            facts: bucket.facts,
+                            languageCode: languageCode
+                        )
+                    }
+                } catch MeetingReportError.transientBackend(let detail) {
+                    guard await isForegroundCheck() else {
+                        throw MeetingReportError.transientBackend(detail)
+                    }
+                    deterministicFallbackCount += 1
+                    summary = MeetingReportFieldSanitizer.deterministicParticipantSummary(
                         name: bucket.name,
                         isConfirmed: bucket.isConfirmed,
-                        facts: bucket.facts,
-                        languageCode: languageCode
+                        facts: bucket.facts
                     )
                 }
                 try Task.checkCancellation()
@@ -1927,6 +2002,12 @@ final class MeetingReportGenerator: Sendable {
                 )
             }
         } catch MeetingReportError.safetyFiltered, MeetingReportError.contextExceeded, MeetingReportError.timedOut {
+            deterministicFallbackCount += 1
+            finalReport = Self.mergeDeterministically(reduced, participantSummaries: participantSummaries, maxKeyPoints: isLongMeeting ? 12 : 8)
+        } catch MeetingReportError.transientBackend(let detail) {
+            guard await isForegroundCheck() else {
+                throw MeetingReportError.transientBackend(detail)
+            }
             deterministicFallbackCount += 1
             finalReport = Self.mergeDeterministically(reduced, participantSummaries: participantSummaries, maxKeyPoints: isLongMeeting ? 12 : 8)
         }
@@ -2085,6 +2166,12 @@ final class MeetingReportGenerator: Sendable {
                 } catch MeetingReportError.safetyFiltered, MeetingReportError.contextExceeded, MeetingReportError.timedOut {
                     deterministicFallbacks += 1
                     batchReport = Self.mergeDeterministically(batch, participantSummaries: [], maxKeyPoints: 5)
+                } catch MeetingReportError.transientBackend(let detail) {
+                    guard await isForegroundCheck() else {
+                        throw MeetingReportError.transientBackend(detail)
+                    }
+                    deterministicFallbacks += 1
+                    batchReport = Self.mergeDeterministically(batch, participantSummaries: [], maxKeyPoints: 5)
                 }
                 let mergedSpeakers = Self.deduplicateStrings(batch.flatMap(\.activeSpeakers))
                 // Bound reduced summary & points strictly so subsequent rounds always converge within budget.
@@ -2169,11 +2256,18 @@ final class MeetingReportGenerator: Sendable {
                 }
                 let delayMs = retryBaseDelayMilliseconds * UInt64(1 << (attempt - 1))
                 try await Task.sleep(for: .milliseconds(Int64(delayMs)))
+            } catch MeetingReportError.transientBackend(let detail) {
+                attempt += 1
+                if attempt >= maxAttempts {
+                    throw MeetingReportError.transientBackend(detail)
+                }
+                let delayMs = retryBaseDelayMilliseconds * UInt64(1 << (attempt - 1))
+                try await Task.sleep(for: .milliseconds(Int64(delayMs)))
             }
         }
     }
 
-    /// Extracts one chunk with rate-limit retry + recursive halving on context overflow or isolated guardrail refusal.
+    /// Extracts one chunk with rate-limit/transient retry + recursive halving on context overflow, timeout, or isolated guardrail refusal.
     private func extractChunkResilient(
         text: String,
         markersContext: String,
@@ -2183,7 +2277,7 @@ final class MeetingReportGenerator: Sendable {
         languageCode: String,
         depth: Int,
         sawSafetyFilter: inout Bool
-    ) async throws -> (results: [ChunkExtractionResult], processedCount: Int, skippedCount: Int) {
+    ) async throws -> (results: [ChunkExtractionResult], processedCount: Int, skippedCount: Int, hadTransientSkip: Bool) {
         do {
             let res = try await withRateLimitRetry {
                 try await self.backend.extractChunk(
@@ -2195,14 +2289,53 @@ final class MeetingReportGenerator: Sendable {
                     languageCode: languageCode
                 )
             }
-            return ([res], 1, 0)
+            return ([res], 1, 0, false)
+        } catch MeetingReportError.transientBackend(let detail) {
+            // First try halving dense/large blocks (even in background): dense French blocks can exceed
+            // Apple's 300M safety classifier window (`SensitiveContentAnalysisML` code 15) while halves succeed cleanly!
+            if depth < 1 && text.count >= 1400 {
+                let subChunks = Self.splitIntoChunks(text, maxCharacters: max(600, text.count / 2))
+                if subChunks.count > 1 {
+                    var results: [ChunkExtractionResult] = []
+                    var processed = 0
+                    var skipped = 0
+                    var hadTransient = false
+                    for sub in subChunks {
+                        try Task.checkCancellation()
+                        let subOut = try await extractChunkResilient(
+                            text: sub,
+                            markersContext: markersContext,
+                            title: title,
+                            participants: participants,
+                            previousContext: previousContext,
+                            languageCode: languageCode,
+                            depth: depth + 1,
+                            sawSafetyFilter: &sawSafetyFilter
+                        )
+                        results.append(contentsOf: subOut.results)
+                        processed += subOut.processedCount
+                        skipped += subOut.skippedCount
+                        hadTransient = hadTransient || subOut.hadTransientSkip
+                    }
+                    return (results, processed, skipped, hadTransient)
+                }
+            }
+            // If even a small block fails while backgrounded, NEVER skip blocks: rethrow so MeetingController
+            // pauses cleanly with the disk checkpoint intact and auto-resumes on foreground return!
+            let isForeground = await isForegroundCheck()
+            guard isForeground else {
+                throw MeetingReportError.transientBackend(detail)
+            }
+            // In foreground on a small isolated sub-block, skip only this leaf (capped to 2 consecutive chunks by caller).
+            return ([], 0, 1, true)
         } catch MeetingReportError.contextExceeded, MeetingReportError.timedOut {
-            guard depth < 2, text.count >= 600 else { return ([], 0, 1) }
+            guard depth < 2, text.count >= 600 else { return ([], 0, 1, false) }
             let subChunks = Self.splitIntoChunks(text, maxCharacters: max(400, text.count / 2))
-            guard subChunks.count > 1 else { return ([], 0, 1) }
+            guard subChunks.count > 1 else { return ([], 0, 1, false) }
             var results: [ChunkExtractionResult] = []
             var processed = 0
             var skipped = 0
+            var hadTransient = false
             for sub in subChunks {
                 try Task.checkCancellation()
                 let subOut = try await extractChunkResilient(
@@ -2218,16 +2351,18 @@ final class MeetingReportGenerator: Sendable {
                 results.append(contentsOf: subOut.results)
                 processed += subOut.processedCount
                 skipped += subOut.skippedCount
+                hadTransient = hadTransient || subOut.hadTransientSkip
             }
-            return (results, processed, skipped)
+            return (results, processed, skipped, hadTransient)
         } catch MeetingReportError.safetyFiltered {
             sawSafetyFilter = true
-            guard depth < 1, text.count >= 900 else { return ([], 0, 1) }
+            guard depth < 1, text.count >= 900 else { return ([], 0, 1, false) }
             let subChunks = Self.splitIntoChunks(text, maxCharacters: max(450, text.count / 2))
-            guard subChunks.count > 1 else { return ([], 0, 1) }
+            guard subChunks.count > 1 else { return ([], 0, 1, false) }
             var results: [ChunkExtractionResult] = []
             var processed = 0
             var skipped = 0
+            var hadTransient = false
             for sub in subChunks {
                 try Task.checkCancellation()
                 let subOut = try await extractChunkResilient(
@@ -2243,8 +2378,9 @@ final class MeetingReportGenerator: Sendable {
                 results.append(contentsOf: subOut.results)
                 processed += subOut.processedCount
                 skipped += subOut.skippedCount
+                hadTransient = hadTransient || subOut.hadTransientSkip
             }
-            return (results, processed, skipped)
+            return (results, processed, skipped, hadTransient)
         }
     }
 

@@ -590,6 +590,25 @@ struct RecordDetailView: View {
             VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
                 if let savedCheckpoint = meetingController.reportCheckpoints[record.id] {
                     checkpointResumeBanner(checkpoint: savedCheckpoint, record: record)
+                } else if let error = record.reportError, !error.isEmpty {
+                    HStack(alignment: .top, spacing: DesignTokens.Spacing.sm) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(DesignTokens.Colors.recording)
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundStyle(DesignTokens.Colors.inkPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(DesignTokens.Spacing.md)
+                    .background(
+                        DesignTokens.Colors.recording.opacity(DesignTokens.Opacity.subtleFill),
+                        in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+                            .stroke(DesignTokens.Colors.recording.opacity(DesignTokens.Opacity.borderError), lineWidth: 1)
+                    )
                 }
 
                 let isPartial = record.reportStatus == .partial || record.reportCoverage?.isPartial == true
@@ -925,6 +944,16 @@ struct RecordDetailView: View {
         let hasText = !record.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let isAudioBusy = meetingController.audioProcessingProgress[record.id] != nil
         return VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+            if let error = record.reportError, !error.isEmpty {
+                HStack(alignment: .top, spacing: DesignTokens.Spacing.sm) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(DesignTokens.Colors.recording)
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(DesignTokens.Colors.inkPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             HStack(spacing: DesignTokens.Spacing.sm) {
                 Image(systemName: "arrow.clockwise.circle.fill")
                     .foregroundStyle(DesignTokens.Colors.accentTeal)

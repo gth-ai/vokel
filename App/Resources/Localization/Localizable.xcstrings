@@ -12759,42 +12759,41 @@
       }
     },
     "report.generating.background_note": {
-      "extractionState": "manual",
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "100 % lokal auf dem Gerät, Block für Block gespeichert. Du kannst den Bildschirm sperren oder die App wechseln: Der Fortschritt läuft weiter und setzt bei Pause automatisch fort."
+            "value": "Fortschritt wird Block fuer Block gesichert. Laeuft im Hintergrund weiter, solange iOS es zulaesst, und setzt bei Rueckkehr automatisch fort."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "100% on-device processing, saved block by block. You can lock your screen or switch apps: progress continues in the background and resumes automatically if paused by iOS."
+            "value": "Progress is saved block by block. Continues in the background as long as iOS permits and resumes automatically when you return to Vokel."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Procesamiento 100 % local, guardado bloque a bloque. Puedes bloquear la pantalla o cambiar de app: el progreso continúa en segundo plano y se reanuda automáticamente si iOS lo pausa."
+            "value": "El progreso se guarda bloque por bloque. Continua en segundo plano mientras iOS lo permita y se reanuda automaticamente al volver a Vokel."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Traitement 100 % sur l’appareil, sauvegardé bloc par bloc. Vous pouvez verrouiller l’écran ou changer d’app : la progression continue et reprend automatiquement si iOS la met en pause."
+            "value": "Progression sauvegardée bloc par bloc. Continue en arrière-plan autant qu’iOS l’autorise et reprend automatiquement dès votre retour dans Vokel."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Elaborazione 100 % sul dispositivo, salvata blocco per blocco. Puoi bloccare lo schermo o cambiare app: l’avanzamento continua in background e riprende in automatico se iOS lo mette in pausa."
+            "value": "Avanzamento salvato blocco per blocco. Continua in background finche iOS lo consente e riprende automaticamente al ritorno in Vokel."
           }
         },
         "pt": {
           "stringUnit": {
             "state": "translated",
-            "value": "Processamento 100 % no dispositivo, salvo bloco a bloco. Você pode bloquear a tela ou trocar de app: o progresso continua em segundo plano e retoma automaticamente se o iOS pausar."
+            "value": "Progresso salvo bloco por bloco. Continua em segundo plano enquanto o iOS permitir e retoma automaticamente ao voltar ao Vokel."
           }
         }
       }
@@ -13041,6 +13040,166 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ver transcrição"
+          }
+        }
+      }
+    },
+    "report.notif.paused_body": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (%lld/%lld Bloecke gesichert). Oeffne Vokel zum automatischen Fortsetzen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (%lld/%lld blocks saved). Open Vokel to continue automatically."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (%lld/%lld bloques guardados). Abre Vokel para continuar automaticamente."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (%lld/%lld blocs sauvegardés). Ouvrez Vokel pour reprendre automatiquement."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (%lld/%lld blocchi salvati). Apri Vokel per riprendere automaticamente."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (%lld/%lld blocos salvos). Abra o Vokel para retomar automaticamente."
+          }
+        }
+      }
+    },
+    "report.notif.paused_title": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protokoll pausiert"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Minutes paused by iOS"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Acta en pausa"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compte rendu en pause"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verbale in pausa"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ata pausada pelo iOS"
+          }
+        }
+      }
+    },
+    "report.notif.ready_body": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das lokale Protokoll fuer «%@» ist fertig."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local minutes for \"%@\" are ready."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El acta local de \"%@\" esta lista."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le compte rendu local de « %@ » est prêt."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il verbale locale di \"%@\" e pronto."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A ata local de \"%@\" esta pronta."
+          }
+        }
+      }
+    },
+    "report.notif.ready_title": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protokoll bereit"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Meeting minutes ready"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Acta lista"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compte rendu prêt"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verbale pronto"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ata pronta"
           }
         }
       }

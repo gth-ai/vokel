@@ -3,6 +3,7 @@ import CryptoKit
 import Foundation
 import os
 import UIKit
+import UserNotifications
 
 /// Lightweight metadata describing an interrupted report generation saved on disk,
 /// used by the UI to show exact resumable progress without exposing full chunk payloads.
@@ -35,11 +36,12 @@ struct MeetingReportCheckpoint: Codable, Equatable, Sendable {
     var leafProcessed: Int
     var leafSkipped: Int
     var sawSafetyFilter: Bool
+    var consecutiveTransientSkips: Int
     var deterministicFallbacks: Int
     var previousSummaryHint: String?
     var updatedAt: Date
 
-    static let currentSchemaVersion = 2
+    static let currentSchemaVersion = 3
 
     var summary: MeetingReportCheckpointSummary {
         MeetingReportCheckpointSummary(
@@ -63,6 +65,7 @@ struct MeetingReportCheckpoint: Codable, Equatable, Sendable {
               nextChunkIndex <= totalChunks,
               leafProcessed >= 0,
               leafSkipped >= 0,
+              consecutiveTransientSkips >= 0,
               deterministicFallbacks >= 0 else {
             return false
         }
@@ -349,6 +352,58 @@ final class ForegroundIdleTimerKeeper {
     }
 }
 
+/// Lightweight local notification helper so long meeting reports notify the user cleanly
+/// when they finish or are paused by iOS while Vokel is in the background.
+enum MeetingLocalNotifier {
+    private static func identifier(for recordID: UUID) -> String {
+        "vokel.report.\(recordID.uuidString)"
+    }
+
+    static func requestPermissionIfNeeded() {
+        Task.detached(priority: .utility) {
+            let center = UNUserNotificationCenter.current()
+            let settings = await center.notificationSettings()
+            guard settings.authorizationStatus == .notDetermined else { return }
+            _ = try? await center.requestAuthorization(options: [.alert, .sound])
+        }
+    }
+
+    static func clearNotifications(for recordID: UUID) {
+        let id = identifier(for: recordID)
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [id])
+        center.removeDeliveredNotifications(withIdentifiers: [id])
+    }
+
+    static func notifyReportReadyIfBackgrounded(recordID: UUID, title: String) async {
+        let isBackground = await MainActor.run { UIApplication.shared.applicationState != .active }
+        guard isBackground else { return }
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return }
+        let content = UNMutableNotificationContent()
+        content.title = L10n.tr("report.notif.ready_title")
+        content.body = L10n.tr("report.notif.ready_body", title)
+        content.sound = .default
+        let req = UNNotificationRequest(identifier: identifier(for: recordID), content: content, trigger: nil)
+        try? await center.add(req)
+    }
+
+    static func notifyReportPausedIfBackgrounded(recordID: UUID, title: String, completed: Int, total: Int) async {
+        let isBackground = await MainActor.run { UIApplication.shared.applicationState != .active }
+        guard isBackground else { return }
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return }
+        let content = UNMutableNotificationContent()
+        content.title = L10n.tr("report.notif.paused_title")
+        content.body = L10n.tr("report.notif.paused_body", title, completed, max(1, total))
+        content.sound = .default
+        let req = UNNotificationRequest(identifier: identifier(for: recordID), content: content, trigger: nil)
+        try? await center.add(req)
+    }
+}
+
 /// Executes user-initiated multi-minute on-device jobs (long meeting reports, refined re-ASR,
 /// neural diarization) using iOS 26's native `BGContinuedProcessingTask` when available, with
 /// live Lock Screen progress, zero closure retention leaks, and clean foreground fallback.
@@ -391,6 +446,7 @@ enum MeetingContinuedTaskRunner {
             var finished = false
             var bgTaskCompleted = false
             var workTask: Task<Void, Never>?
+            var heartbeatTask: Task<Void, Never>?
             var finishHandler: (@Sendable (Outcome<T>) -> Void)?
         }
 
@@ -448,6 +504,19 @@ enum MeetingContinuedTaskRunner {
             }
         }
 
+        func setHeartbeatTask(_ task: Task<Void, Never>) {
+            let shouldCancel = lock.withLock { s -> Bool in
+                if s.finished || s.cancelledByCaller || s.expiredBySystem {
+                    return true
+                }
+                s.heartbeatTask = task
+                return false
+            }
+            if shouldCancel {
+                task.cancel()
+            }
+        }
+
         var isTerminal: Bool {
             lock.withLock { $0.finished || $0.cancelledByCaller || $0.expiredBySystem }
         }
@@ -461,52 +530,60 @@ enum MeetingContinuedTaskRunner {
         }
 
         /// Single terminal transition for caller cancellation; takes precedence over system expiration.
-        func cancelFromOuterTask() -> (workTask: Task<Void, Never>?, needsSchedulerCancel: Bool, finish: (@Sendable (Outcome<T>) -> Void)?) {
+        func cancelFromOuterTask() -> (workTask: Task<Void, Never>?, heartbeatTask: Task<Void, Never>?, needsSchedulerCancel: Bool, finish: (@Sendable (Outcome<T>) -> Void)?) {
             lock.withLock { s in
                 s.cancelledByCaller = true
                 let running = s.workTask
+                let hb = s.heartbeatTask
                 let needsCancel = s.submitted
                 if !s.finished {
                     s.finished = true
                     s.workTask = nil
+                    s.heartbeatTask = nil
                     let handler = s.finishHandler
                     s.finishHandler = nil
-                    return (running, needsCancel, handler)
+                    return (running, hb, needsCancel, handler)
                 }
-                return (running, needsCancel, nil)
+                return (running, hb, needsCancel, nil)
             }
         }
 
         /// Single terminal transition for system expiration (BGTask or UIBackgroundTask expirationHandler).
-        func expireFromSystem() -> (workTask: Task<Void, Never>?, finish: (@Sendable (Outcome<T>) -> Void)?, outcome: Outcome<T>?) {
+        func expireFromSystem() -> (workTask: Task<Void, Never>?, heartbeatTask: Task<Void, Never>?, finish: (@Sendable (Outcome<T>) -> Void)?, outcome: Outcome<T>?) {
             lock.withLock { s in
                 if s.cancelledByCaller {
                     let running = s.workTask
+                    let hb = s.heartbeatTask
                     s.workTask = nil
-                    return (running, nil, nil)
+                    s.heartbeatTask = nil
+                    return (running, hb, nil, nil)
                 }
                 s.expiredBySystem = true
                 let running = s.workTask
+                let hb = s.heartbeatTask
                 if !s.finished {
                     s.finished = true
                     s.workTask = nil
+                    s.heartbeatTask = nil
                     let handler = s.finishHandler
                     s.finishHandler = nil
-                    return (running, handler, Outcome(value: nil, error: nil, wasCancelled: false, wasExpiredBySystem: true))
+                    return (running, hb, handler, Outcome(value: nil, error: nil, wasCancelled: false, wasExpiredBySystem: true))
                 }
-                return (running, nil, nil)
+                return (running, hb, nil, nil)
             }
         }
 
         /// Single terminal transition when `operation` finishes normally or throws.
-        func completeFromOperation(_ outcome: Outcome<T>) -> (@Sendable (Outcome<T>) -> Void)? {
+        func completeFromOperation(_ outcome: Outcome<T>) -> (heartbeatTask: Task<Void, Never>?, finish: (@Sendable (Outcome<T>) -> Void)?) {
             lock.withLock { s in
+                let hb = s.heartbeatTask
                 s.workTask = nil
-                if s.finished { return nil }
+                s.heartbeatTask = nil
+                if s.finished { return (hb, nil) }
                 s.finished = true
                 let handler = s.finishHandler
                 s.finishHandler = nil
-                return handler
+                return (hb, handler)
             }
         }
 
@@ -519,6 +596,94 @@ enum MeetingContinuedTaskRunner {
             if shouldFinish {
                 bgTask.expirationHandler = nil
                 bgTask.setTaskCompleted(success: success)
+            }
+        }
+    }
+
+    /// Lock-serialized owner of a live `BGContinuedProcessingTask` guaranteeing that progress updates,
+    /// heartbeat ticks, title changes, and `setTaskCompleted` never race or write after completion.
+    private final class SerializedBGTaskOwner: @unchecked Sendable {
+        private static let subUnitsPerStep: Int64 = 20 // 20 x 4s = 80s heartbeat headroom per inference step
+        private let lock = OSAllocatedUnfairLock(initialState: State())
+        private let title: String
+        private var task: BGContinuedProcessingTask?
+
+        private struct State: Sendable {
+            var completed = false
+            var completedStep: Int64 = 0
+            var totalSteps: Int64 = 10
+            var subTick: Int64 = 0
+            var lastWrittenCompletedUnits: Int64 = 0
+            var lastWrittenTotalUnits: Int64 = 200
+        }
+
+        init(task: BGContinuedProcessingTask, title: String) {
+            self.task = task
+            self.title = title
+            task.progress.totalUnitCount = 200
+            task.progress.completedUnitCount = 0
+        }
+
+        func installExpirationHandler(_ handler: @escaping @Sendable () -> Void) {
+            lock.withLock { s in
+                guard !s.completed, let task else { return }
+                task.expirationHandler = handler
+            }
+        }
+
+        func report(completed: Int64, total: Int64, subtitle: String) {
+            lock.withLock { s in
+                guard !s.completed, let task else { return }
+                let safeTotal = max(1, total)
+                let safeCompleted = min(max(0, completed), safeTotal)
+                let scaledTotal = safeTotal * Self.subUnitsPerStep
+                let stepUnits = safeCompleted * Self.subUnitsPerStep
+                // Keep progress strictly monotonic within the same step while resetting subTick on real step advances.
+                if safeCompleted > s.completedStep || safeTotal != s.totalSteps {
+                    s.completedStep = safeCompleted
+                    s.totalSteps = safeTotal
+                    s.subTick = 0
+                }
+                let finalUnits: Int64
+                if safeTotal == s.totalSteps {
+                    finalUnits = min(scaledTotal, max(stepUnits, s.lastWrittenCompletedUnits))
+                } else {
+                    finalUnits = min(scaledTotal, stepUnits)
+                }
+                s.lastWrittenTotalUnits = scaledTotal
+                s.lastWrittenCompletedUnits = finalUnits
+                task.progress.totalUnitCount = scaledTotal
+                task.progress.completedUnitCount = finalUnits
+                task.updateTitle(title, subtitle: subtitle)
+            }
+        }
+
+        func tickHeartbeat() {
+            lock.withLock { s in
+                guard !s.completed, let task else { return }
+                guard s.completedStep < s.totalSteps, s.subTick < (Self.subUnitsPerStep - 2) else { return }
+                s.subTick += 1
+                let scaledTotal = s.totalSteps * Self.subUnitsPerStep
+                let nextUnits = min(s.completedStep * Self.subUnitsPerStep + s.subTick, scaledTotal - 1)
+                guard nextUnits > s.lastWrittenCompletedUnits else { return }
+                s.lastWrittenTotalUnits = scaledTotal
+                s.lastWrittenCompletedUnits = nextUnits
+                task.progress.totalUnitCount = scaledTotal
+                task.progress.completedUnitCount = nextUnits
+            }
+        }
+
+        func finish(success: Bool) {
+            let taskToFinish: BGContinuedProcessingTask? = lock.withLock { s in
+                guard !s.completed else { return nil }
+                s.completed = true
+                let t = task
+                task = nil
+                return t
+            }
+            if let taskToFinish {
+                taskToFinish.expirationHandler = nil
+                taskToFinish.setTaskCompleted(success: success)
             }
         }
     }
@@ -590,12 +755,12 @@ enum MeetingContinuedTaskRunner {
                         return
                     }
 
-                    continuedTask.progress.totalUnitCount = 100
-                    continuedTask.progress.completedUnitCount = 0
-                    continuedTask.expirationHandler = {
-                        let (running, finish, outcome) = state.expireFromSystem()
+                    let taskOwner = SerializedBGTaskOwner(task: continuedTask, title: title)
+                    taskOwner.installExpirationHandler {
+                        let (running, hb, finish, outcome) = state.expireFromSystem()
+                        hb?.cancel()
                         running?.cancel()
-                        state.finishBGTask(continuedTask, success: false)
+                        taskOwner.finish(success: false)
                         if let outcome {
                             finish?(outcome)
                         }
@@ -604,17 +769,26 @@ enum MeetingContinuedTaskRunner {
                     let handle = ContinuedWorkProgressHandle(
                         onUpdate: { completed, total, subtitle in
                             guard !state.isTerminal else { return }
-                            let safeTotal = max(1, total)
-                            continuedTask.progress.totalUnitCount = safeTotal
-                            continuedTask.progress.completedUnitCount = min(max(0, completed), safeTotal)
-                            continuedTask.updateTitle(title, subtitle: subtitle)
+                            taskOwner.report(completed: completed, total: total, subtitle: subtitle)
                         },
                         isExpiredCheck: { state.isExpired }
                     )
 
+                    // Gentle serialized sub-step progress heartbeat every 4s (up to 72s per step) so iOS 26's
+                    // BGContinuedProcessingTask stall monitor sees continuous monotonic forward progress.
+                    let heartbeat = Task {
+                        while !Task.isCancelled && !state.isTerminal {
+                            try? await Task.sleep(for: .seconds(4))
+                            guard !Task.isCancelled && !state.isTerminal else { break }
+                            taskOwner.tickHeartbeat()
+                        }
+                    }
+                    state.setHeartbeatTask(heartbeat)
+
                     let inner = Task {
                         guard !state.isTerminal, !Task.isCancelled else {
-                            state.finishBGTask(continuedTask, success: false)
+                            heartbeat.cancel()
+                            taskOwner.finish(success: false)
                             return
                         }
                         let outcome: Outcome<T>
@@ -647,10 +821,10 @@ enum MeetingContinuedTaskRunner {
                             )
                             succeeded = false
                         }
-                        state.finishBGTask(continuedTask, success: succeeded)
-                        if let finish = state.completeFromOperation(outcome) {
-                            finish(outcome)
-                        }
+                        let (hb, finish) = state.completeFromOperation(outcome)
+                        hb?.cancel()
+                        taskOwner.finish(success: succeeded)
+                        finish?(outcome)
                     }
                     state.setWorkTask(inner)
                 }
@@ -664,7 +838,8 @@ enum MeetingContinuedTaskRunner {
                         let bgBox: ForegroundBGTaskBox = await MainActor.run {
                             let box = ForegroundBGTaskBox()
                             box.id = UIApplication.shared.beginBackgroundTask(withName: uniqueID) {
-                                let (running, finish, outcome) = state.expireFromSystem()
+                                let (running, hb, finish, outcome) = state.expireFromSystem()
+                                hb?.cancel()
                                 running?.cancel()
                                 box.end()
                                 if let outcome {
@@ -708,9 +883,9 @@ enum MeetingContinuedTaskRunner {
                                 wasExpiredBySystem: expired
                             )
                         }
-                        if let finish = state.completeFromOperation(outcome) {
-                            finish(outcome)
-                        }
+                        let (hb, finish) = state.completeFromOperation(outcome)
+                        hb?.cancel()
+                        finish?(outcome)
                     }
                     state.setWorkTask(inner)
                 }
@@ -728,6 +903,9 @@ enum MeetingContinuedTaskRunner {
                     subtitle: initialSubtitle
                 )
                 request.strategy = .fail
+                // Keep default CPU/system resources (`[]`): `.gpu` requires the paid-account
+                // `com.apple.developer.background-tasks.continued-processing.gpu` entitlement,
+                // otherwise BGTaskScheduler rejects submission with NotPermitted on hardware.
                 request.requiredResources = []
 
                 do {
@@ -756,7 +934,8 @@ enum MeetingContinuedTaskRunner {
                 }
             }
         } onCancel: {
-            let (running, needsCancel, finish) = state.cancelFromOuterTask()
+            let (running, hb, needsCancel, finish) = state.cancelFromOuterTask()
+            hb?.cancel()
             running?.cancel()
             if needsCancel {
                 scheduler.cancel(taskRequestWithIdentifier: uniqueID)

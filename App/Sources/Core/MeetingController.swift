@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import UIKit
 
 enum MeetingAudioProcessStage: Equatable, Sendable {
@@ -211,15 +212,14 @@ final class MeetingController {
                 // Keep queued until current cleanup finishes instead of dropping the ID.
                 continue
             }
-            guard let record = DictationController.shared.history.record(for: recordID) else {
+            guard DictationController.shared.history.record(for: recordID) != nil else {
                 reportPausedByBackgroundIDs.remove(recordID)
                 reportAutoResumeAttempts.removeValue(forKey: recordID)
                 continue
             }
             let attempts = reportAutoResumeAttempts[recordID] ?? 0
-            // Cap automatic foreground resume to 1 retry per pause cycle so user-triggered stops are respected.
-            guard attempts < 1,
-                  checkpointStore.peekSummary(recordID: recordID, expectedRevision: record.effectiveSourceRevision) != nil else {
+            // Cap automatic foreground resume to 1 retry per pause cycle (including pause before block 1).
+            guard attempts < 1 else {
                 reportPausedByBackgroundIDs.remove(recordID)
                 continue
             }
@@ -246,6 +246,7 @@ final class MeetingController {
         reportCheckpoints.removeValue(forKey: recordID)
         reportPausedByBackgroundIDs.remove(recordID)
         reportAutoResumeAttempts.removeValue(forKey: recordID)
+        MeetingLocalNotifier.clearNotifications(for: recordID)
     }
 
     func purgeOrphanedCheckpoints() {
@@ -1031,6 +1032,10 @@ final class MeetingController {
 
         let runToken = checkpointStore.claimRun(for: recordID)
         reportTaskTokens[recordID] = runToken
+        MeetingLocalNotifier.clearNotifications(for: recordID)
+        if record.text.count >= 15_000 || record.audioDurationSeconds >= 1200 {
+            MeetingLocalNotifier.requestPermissionIfNeeded()
+        }
         let expectedRevision = record.effectiveSourceRevision
 
         history.updateMeetingReport(id: recordID, report: nil, status: .generating, error: nil)
@@ -1065,6 +1070,7 @@ final class MeetingController {
         let onReportStep: @Sendable (Int, Int) async -> Void = { [weak self] current, total in
             await self?.setReportProgress(current, total, for: recordID, token: runToken)
         }
+        let didPersistFinal = OSAllocatedUnfairLock(initialState: false)
         let persistFinalReport: @MainActor @Sendable (MeetingReportGenerationResult) throws -> Void = { [weak self] result in
             guard !Task.isCancelled,
                   self?.reportCancelledIDs.contains(recordID) != true,
@@ -1088,6 +1094,8 @@ final class MeetingController {
                     userInfo: [NSLocalizedDescriptionKey: DictationController.shared.history.lastPersistenceError ?? L10n.tr("transfer.error.unreadable_file")]
                 )
             }
+            // Mark persisted atomically right on MainActor so a concurrent expiration never re-queues a saved report.
+            didPersistFinal.withLock { $0 = true }
             _ = self?.checkpointStore.delete(recordID: recordID, runToken: runToken)
             self?.reportCheckpoints.removeValue(forKey: recordID)
             self?.reportPausedByBackgroundIDs.remove(recordID)
@@ -1145,13 +1153,17 @@ final class MeetingController {
                 try Task.checkCancellation()
                 // Persist inside the BGContinuedProcessingTask before marking task complete or clearing checkpoint.
                 try await persistFinalReport(result)
+                await MeetingLocalNotifier.notifyReportReadyIfBackgrounded(recordID: recordID, title: displayTitle)
                 return true
             }
 
             guard self?.reportTaskTokens[recordID] == runToken else { return }
             let explicitlyCancelled = self?.reportCancelledIDs.contains(recordID) == true || outcome.wasCancelled
+            let latestCP = cpStore.peekSummary(recordID: recordID, expectedRevision: expectedRevision)
+            let isCurrentlyActive = UIApplication.shared.applicationState == .active
+            let persistedSuccessfully = didPersistFinal.withLock { $0 }
 
-            if outcome.value == true && !explicitlyCancelled {
+            if (outcome.value == true || persistedSuccessfully) && !explicitlyCancelled {
                 self?.cues.notifySuccess(hapticsEnabled: DictationController.shared.hapticsEnabled)
             } else if explicitlyCancelled {
                 let existing = DictationController.shared.history.record(for: recordID)
@@ -1171,18 +1183,43 @@ final class MeetingController {
                 }
             } else if outcome.wasExpiredBySystem {
                 // System paused background execution after saving the latest block checkpoint:
-                // queue clean resume instead of surfacing a hard error!
+                // queue clean auto-resume on foreground return and notify the user cleanly if backgrounded!
                 self?.reportPausedByBackgroundIDs.insert(recordID)
                 DictationController.shared.history.reconcileStaleGeneratingStatus(id: recordID)
+                Task {
+                    await MeetingLocalNotifier.notifyReportPausedIfBackgrounded(
+                        recordID: recordID,
+                        title: displayTitle,
+                        completed: latestCP?.completedChunks ?? 0,
+                        total: latestCP?.totalChunks ?? 1
+                    )
+                }
                 shouldResumeIfActive = true
             } else if let error = outcome.error {
-                // Background Apple Intelligence rate-limiting with a valid checkpoint behaves as a resumable pause!
-                if let reportErr = error as? MeetingReportError,
-                   reportErr == .rateLimited,
-                   cpStore.peekSummary(recordID: recordID, expectedRevision: expectedRevision) != nil {
+                // Only treat `.rateLimited` / `.transientBackend` as a silent background pause when
+                // actually backgrounded (or when rateLimited in foreground with an active checkpoint & remaining auto-resume).
+                let isResumableBackgroundPause: Bool = {
+                    guard let reportErr = error as? MeetingReportError else { return false }
+                    switch reportErr {
+                    case .rateLimited:
+                        return !isCurrentlyActive
+                    case .transientBackend:
+                        return !isCurrentlyActive
+                    default:
+                        return false
+                    }
+                }()
+                if isResumableBackgroundPause {
                     self?.reportPausedByBackgroundIDs.insert(recordID)
                     DictationController.shared.history.reconcileStaleGeneratingStatus(id: recordID)
-                    shouldResumeIfActive = UIApplication.shared.applicationState == .active
+                    Task {
+                        await MeetingLocalNotifier.notifyReportPausedIfBackgrounded(
+                            recordID: recordID,
+                            title: displayTitle,
+                            completed: latestCP?.completedChunks ?? 0,
+                            total: latestCP?.totalChunks ?? 1
+                        )
+                    }
                 } else {
                     let updated = DictationController.shared.history.updateMeetingReport(
                         id: recordID,
@@ -1203,6 +1240,7 @@ final class MeetingController {
         reportCancelledIDs.insert(recordID)
         reportPausedByBackgroundIDs.remove(recordID)
         reportAutoResumeAttempts.removeValue(forKey: recordID)
+        MeetingLocalNotifier.clearNotifications(for: recordID)
         reportTasks[recordID]?.cancel()
     }
 

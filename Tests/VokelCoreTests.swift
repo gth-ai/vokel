@@ -3015,6 +3015,7 @@ final class VokelCoreTests: XCTestCase {
             leafProcessed: 2,
             leafSkipped: 0,
             sawSafetyFilter: false,
+            consecutiveTransientSkips: 0,
             deterministicFallbacks: 0,
             previousSummaryHint: "Block 1",
             updatedAt: Date()
@@ -3058,6 +3059,7 @@ final class VokelCoreTests: XCTestCase {
             leafProcessed: 1,
             leafSkipped: 0,
             sawSafetyFilter: false,
+            consecutiveTransientSkips: 0,
             deterministicFallbacks: 0,
             previousSummaryHint: nil,
             updatedAt: Date()
@@ -3082,6 +3084,7 @@ final class VokelCoreTests: XCTestCase {
             leafProcessed: 1,
             leafSkipped: 0,
             sawSafetyFilter: false,
+            consecutiveTransientSkips: 0,
             deterministicFallbacks: 0,
             previousSummaryHint: nil,
             updatedAt: Date()
@@ -3231,7 +3234,8 @@ final class VokelCoreTests: XCTestCase {
             audioDurationSeconds: 7200,
             languageCode: "en"
         ) { _, _ in }
-        XCTAssertLessThanOrEqual(longBackend.extractedTexts.count, 8, "Long transcripts >= 20k chars should use 4,200-char adaptive chunks")
+        let baselineChunks2600 = MeetingReportGenerator.splitIntoChunks(longTranscript, maxCharacters: 2600).count
+        XCTAssertLessThan(longBackend.extractedTexts.count, baselineChunks2600, "Long transcripts >= 20k chars should use 3,200-char adaptive chunks (fewer than 2,600-char baseline)")
         XCTAssertGreaterThanOrEqual(longBackend.extractedTexts.count, 5)
 
         // 2. reconcileOrphanedGeneratingReports resets an interrupted .generating record to .none (not .failed) when a checkpoint exists.
@@ -3394,5 +3398,305 @@ final class VokelCoreTests: XCTestCase {
         let cp = try XCTUnwrap(store.peekSummary(recordID: recID, expectedRevision: 1))
         XCTAssertEqual(cp.completedChunks, 2, "inferenceStalled must preserve exact 2/4 checkpoint without skipping chunks 3-4")
         XCTAssertEqual(cp.totalChunks, 4)
+    }
+
+    func testSensitiveContentAnalysisError15MapsRetriesPausesInBackgroundAndRecoversInForeground() async throws {
+        // 1. Direct & wrapped com.apple.SensitiveContentAnalysisML error 15 map to .transientBackend.
+        let direct = NSError(domain: "com.apple.SensitiveContentAnalysisML", code: 15, userInfo: [NSLocalizedDescriptionKey: "Asset error 15"])
+        let wrapped = NSError(domain: "FoundationModels.LanguageModelError", code: -1, userInfo: [NSUnderlyingErrorKey: direct])
+        if case MeetingReportError.transientBackend = AppleFoundationMeetingBackend.mapFoundationError(direct) {
+            // Expected
+        } else {
+            XCTFail("Expected direct SensitiveContentAnalysisML error 15 to map to .transientBackend")
+        }
+        if case MeetingReportError.transientBackend = AppleFoundationMeetingBackend.mapFoundationError(wrapped) {
+            // Expected
+        } else {
+            XCTFail("Expected nested SensitiveContentAnalysisML error 15 to map to .transientBackend")
+        }
+
+        // 2. Transient backend error recovers automatically on retry (attempt 2 succeeds).
+        final class FlakyOnceBackend: MeetingSummarizerBackend, @unchecked Sendable {
+            private let lock = NSLock()
+            private var attempts = 0
+            func availability(for languageCode: String) -> ContextRefinerAvailability { .available }
+            func extractChunk(text: String, markersContext: String, languageCode: String) async throws -> ChunkExtractionResult {
+                let n = lock.withLock { attempts += 1; return attempts }
+                if n == 1 {
+                    throw MeetingReportError.transientBackend("com.apple.SensitiveContentAnalysisML error 15")
+                }
+                return ChunkExtractionResult(summary: "Recovered on attempt \(n)", keyPoints: ["OK"], decisions: [], actions: [])
+            }
+            func synthesizeFinal(title: String?, chunkResults: [ChunkExtractionResult], markersContext: String, languageCode: String) async throws -> MeetingReport {
+                MeetingReport(executiveSummary: "Recovered", keyPoints: chunkResults.flatMap(\.keyPoints), decisions: [], actions: [])
+            }
+        }
+        let flakyGen = MeetingReportGenerator(
+            backend: FlakyOnceBackend(),
+            maxChunkCharacters: 1000,
+            retryBaseDelayMilliseconds: 10,
+            isForegroundCheck: { false }
+        )
+        let recovered = try await flakyGen.generateWithCoverage(
+            title: "Flaky",
+            transcript: "Short transcript that succeeds on retry.",
+            segments: nil,
+            markers: [],
+            participants: [],
+            template: .standard,
+            audioDurationSeconds: 120,
+            languageCode: "en"
+        ) { _, _ in }
+        XCTAssertEqual(recovered.coverage.processedBlocks, 1)
+        XCTAssertEqual(recovered.coverage.skippedBlocks, 0)
+
+        // 3. Persistent .transientBackend in BACKGROUND preserves exact disk checkpoint without skipping chunks!
+        final class FailAfterTwoBackend: MeetingSummarizerBackend, @unchecked Sendable {
+            private let lock = NSLock()
+            private var okChunks = 0
+            func availability(for languageCode: String) -> ContextRefinerAvailability { .available }
+            func extractChunk(text: String, markersContext: String, languageCode: String) async throws -> ChunkExtractionResult {
+                if !text.contains("CHUNK_1") && !text.contains("CHUNK_2") {
+                    throw MeetingReportError.transientBackend("SensitiveContentAnalysisML error 15")
+                }
+                lock.withLock { okChunks += 1 }
+                return ChunkExtractionResult(summary: "Done \(text.prefix(12))", keyPoints: ["P"], decisions: [], actions: [])
+            }
+            func synthesizeFinal(title: String?, chunkResults: [ChunkExtractionResult], markersContext: String, languageCode: String) async throws -> MeetingReport {
+                MeetingReport(executiveSummary: "Done", keyPoints: chunkResults.flatMap(\.keyPoints), decisions: [], actions: [])
+            }
+        }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vokel-sca15-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = MeetingReportCheckpointStore(directory: dir)
+        let recID = UUID()
+        let token = store.claimRun(for: recID)
+        let blocks = (1...4).map { idx in "CHUNK_\(idx) " + String(repeating: "Meeting discussion content for section \(idx). ", count: 14) }
+        let transcript = blocks.joined(separator: "\n\n")
+
+        let bgGen = MeetingReportGenerator(
+            backend: FailAfterTwoBackend(),
+            maxChunkCharacters: 700,
+            retryBaseDelayMilliseconds: 10,
+            isForegroundCheck: { false }
+        )
+        do {
+            _ = try await bgGen.generateWithCoverage(
+                title: "BG Pause",
+                transcript: transcript,
+                segments: nil,
+                markers: [],
+                participants: [],
+                template: .standard,
+                audioDurationSeconds: 1800,
+                languageCode: "en",
+                checkpointStore: store,
+                checkpointRecordID: recID,
+                checkpointRunToken: token,
+                sourceRevision: 1
+            ) { _, _ in }
+            XCTFail("Expected .transientBackend pause in background")
+        } catch MeetingReportError.transientBackend {
+            // Expected pause!
+        }
+        let savedBG = try XCTUnwrap(store.peekSummary(recordID: recID, expectedRevision: 1))
+        XCTAssertEqual(savedBG.completedChunks, 2, "Background SensitiveContentAnalysisML pause must preserve exact 2/4 checkpoint")
+
+        // 4. In FOREGROUND, an isolated persistent block error skips ONLY that failing block instead of aborting the whole meeting;
+        //    whereas 3+ consecutive systemic transient failures abort cleanly and preserve the checkpoint!
+        let fgGen = MeetingReportGenerator(
+            backend: FailAfterTwoBackend(),
+            maxChunkCharacters: 700,
+            retryBaseDelayMilliseconds: 10,
+            isForegroundCheck: { true }
+        )
+        let fgRes = try await fgGen.generateWithCoverage(
+            title: "FG Recovery",
+            transcript: transcript,
+            segments: nil,
+            markers: [],
+            participants: [],
+            template: .standard,
+            audioDurationSeconds: 1800,
+            languageCode: "en"
+        ) { _, _ in }
+        XCTAssertEqual(fgRes.coverage.processedBlocks, 2)
+        XCTAssertGreaterThan(fgRes.coverage.skippedBlocks, 0)
+        XCTAssertTrue(fgRes.coverage.isPartial)
+
+        // 5. Systemic foreground outage (3 consecutive chunks failing) stops without burning through the rest of the meeting.
+        let fiveBlocks = (1...5).map { idx in "CHUNK_\(idx + 2) " + String(repeating: "Outage section \(idx) text. ", count: 24) }
+        let outageToken = store.claimRun(for: recID)
+        store.invalidateAndDelete(recordID: recID)
+        let outageRunToken = store.claimRun(for: recID)
+        _ = outageToken
+        let outageGen = MeetingReportGenerator(
+            backend: FailAfterTwoBackend(),
+            maxChunkCharacters: 700,
+            retryBaseDelayMilliseconds: 10,
+            isForegroundCheck: { true }
+        )
+        let mixedTranscript = (["CHUNK_1 " + String(repeating: "Healthy intro section text. ", count: 24)] + fiveBlocks).joined(separator: "\n\n")
+        do {
+            _ = try await outageGen.generateWithCoverage(
+                title: "Outage Cap",
+                transcript: mixedTranscript,
+                segments: nil,
+                markers: [],
+                participants: [],
+                template: .standard,
+                audioDurationSeconds: 1800,
+                languageCode: "en",
+                checkpointStore: store,
+                checkpointRecordID: recID,
+                checkpointRunToken: outageRunToken,
+                sourceRevision: 9
+            ) { _, _ in }
+            XCTFail("Expected systemic 3-consecutive-chunk transient outage to throw instead of skipping entire meeting")
+        } catch MeetingReportError.transientBackend {
+            // Expected!
+        }
+        let outageCP = try XCTUnwrap(store.peekSummary(recordID: recID, expectedRevision: 9))
+        XCTAssertLessThan(outageCP.completedChunks, 6, "Systemic outage must stop early instead of consuming all remaining chunks")
+
+        // 6. Prior safetyFiltered on chunk 1 must NOT disable the consecutive transient-skip cap on later chunks.
+        final class SafetyThenTransientOutageBackend: MeetingSummarizerBackend, @unchecked Sendable {
+            func availability(for languageCode: String) -> ContextRefinerAvailability { .available }
+            func extractChunk(text: String, markersContext: String, languageCode: String) async throws -> ChunkExtractionResult {
+                if text.contains("SAFE_OK") {
+                    return ChunkExtractionResult(summary: "OK", keyPoints: ["OK"], decisions: [], actions: [])
+                }
+                if text.contains("GUARDRAIL_1") {
+                    throw MeetingReportError.safetyFiltered
+                }
+                throw MeetingReportError.transientBackend("SensitiveContentAnalysisML error 15")
+            }
+            func synthesizeFinal(title: String?, chunkResults: [ChunkExtractionResult], markersContext: String, languageCode: String) async throws -> MeetingReport {
+                MeetingReport(executiveSummary: "Sum", keyPoints: [], decisions: [], actions: [])
+            }
+        }
+        store.invalidateAndDelete(recordID: recID)
+        let mixedToken = store.claimRun(for: recID)
+        let mixedBlocks = [
+            "SAFE_OK " + String(repeating: "Good chunk one. ", count: 35),
+            "GUARDRAIL_1 " + String(repeating: "Refused chunk two. ", count: 35),
+            "OUTAGE_3 " + String(repeating: "Transient three. ", count: 35),
+            "OUTAGE_4 " + String(repeating: "Transient four. ", count: 35),
+            "OUTAGE_5 " + String(repeating: "Transient five. ", count: 35),
+            "OUTAGE_6 " + String(repeating: "Transient six. ", count: 35)
+        ]
+        let mixedGen = MeetingReportGenerator(
+            backend: SafetyThenTransientOutageBackend(),
+            maxChunkCharacters: 700,
+            retryBaseDelayMilliseconds: 5,
+            isForegroundCheck: { true }
+        )
+        do {
+            _ = try await mixedGen.generateWithCoverage(
+                title: "Safety Plus Outage",
+                transcript: mixedBlocks.joined(separator: "\n\n"),
+                segments: nil,
+                markers: [],
+                participants: [],
+                template: .standard,
+                audioDurationSeconds: 1800,
+                languageCode: "en",
+                checkpointStore: store,
+                checkpointRecordID: recID,
+                checkpointRunToken: mixedToken,
+                sourceRevision: 10
+            ) { _, _ in }
+            XCTFail("Expected .transientBackend cap to fire even after an earlier safetyFiltered block")
+        } catch MeetingReportError.transientBackend {
+            // Expected!
+        }
+        let mixedCP = try XCTUnwrap(store.peekSummary(recordID: recID, expectedRevision: 10))
+        XCTAssertLessThan(mixedCP.completedChunks, 6)
+    }
+
+    func testSynthesisTransientBackendFallsBackDeterministicallyInForegroundAndPausesInBackground() async throws {
+        final class SynthesisAlwaysTransientBackend: MeetingSummarizerBackend, @unchecked Sendable {
+            func availability(for languageCode: String) -> ContextRefinerAvailability { .available }
+            func extractChunk(text: String, markersContext: String, languageCode: String) async throws -> ChunkExtractionResult {
+                ChunkExtractionResult(
+                    summary: "Extracted \(text.prefix(15))",
+                    keyPoints: ["Point \(text.prefix(12))"],
+                    decisions: ["Decision \(text.prefix(12))"],
+                    actions: [MeetingAction(task: "Action \(text.prefix(12))", owner: "Elena")],
+                    facts: [
+                        MeetingFact(kind: .achievement, speaker: "Elena", text: "Completed \(text.prefix(12))"),
+                        MeetingFact(kind: .objective, speaker: "Elena", text: "Next \(text.prefix(12))")
+                    ],
+                    activeSpeakers: ["Elena"]
+                )
+            }
+            func synthesizeParticipant(name: String, isConfirmed: Bool, facts: [MeetingFact], languageCode: String) async throws -> ParticipantSummary {
+                throw MeetingReportError.transientBackend("SensitiveContentAnalysisML error 15")
+            }
+            func synthesizeFinal(title: String?, chunkResults: [ChunkExtractionResult], markersContext: String, languageCode: String) async throws -> MeetingReport {
+                throw MeetingReportError.transientBackend("SensitiveContentAnalysisML error 15")
+            }
+        }
+
+        let blocks = (1...3).map { idx in "SYN_\(idx) " + String(repeating: "Roundtable update from Elena on block \(idx). ", count: 16) }
+        let transcript = blocks.joined(separator: "\n\n")
+
+        // Foreground: falls back deterministically for participant & final synthesis so finished extraction never fails!
+        let fgGen = MeetingReportGenerator(
+            backend: SynthesisAlwaysTransientBackend(),
+            maxChunkCharacters: 700,
+            maxReductionFanIn: 2,
+            retryBaseDelayMilliseconds: 5,
+            isForegroundCheck: { true }
+        )
+        let fgRes = try await fgGen.generateWithCoverage(
+            title: "FG Synth Fallback",
+            transcript: transcript,
+            segments: nil,
+            markers: [],
+            participants: ["Elena"],
+            template: .roundtable,
+            audioDurationSeconds: 1800,
+            languageCode: "en"
+        ) { _, _ in }
+        XCTAssertFalse(fgRes.report.executiveSummary.isEmpty)
+        XCTAssertEqual(fgRes.report.participantsSummary?.first?.name, "Elena")
+        XCTAssertGreaterThan(fgRes.report.diagnostics?.deterministicFallbacks ?? 0, 0)
+
+        // Background: rethrows .transientBackend so MeetingController pauses cleanly with 3/3 checkpoint preserved!
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vokel-synth-bg-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = MeetingReportCheckpointStore(directory: dir)
+        let recID = UUID()
+        let token = store.claimRun(for: recID)
+        let bgGen = MeetingReportGenerator(
+            backend: SynthesisAlwaysTransientBackend(),
+            maxChunkCharacters: 700,
+            maxReductionFanIn: 2,
+            retryBaseDelayMilliseconds: 5,
+            isForegroundCheck: { false }
+        )
+        do {
+            _ = try await bgGen.generateWithCoverage(
+                title: "BG Synth Pause",
+                transcript: transcript,
+                segments: nil,
+                markers: [],
+                participants: ["Elena"],
+                template: .roundtable,
+                audioDurationSeconds: 1800,
+                languageCode: "en",
+                checkpointStore: store,
+                checkpointRecordID: recID,
+                checkpointRunToken: token,
+                sourceRevision: 1
+            ) { _, _ in }
+            XCTFail("Expected .transientBackend pause in background during synthesis")
+        } catch MeetingReportError.transientBackend {
+            // Expected!
+        }
+        let cp = try XCTUnwrap(store.peekSummary(recordID: recID, expectedRevision: 1))
+        XCTAssertEqual(cp.completedChunks, 3, "All 3 extracted chunks must stay checkpointed when synthesis pauses in background")
     }
 }
