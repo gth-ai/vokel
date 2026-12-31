@@ -46,7 +46,7 @@
       <sub><strong>Cross-Device Import</strong></sub>
     </td>
     <td align="center" width="25%">
-      <img src="docs/screenshots/iphone-keyboard-armed-dark.png" alt="Vokel offline system keyboard active session banner on iPhone" width="210" /><br />
+      <img src="docs/screenshots/iphone-keyboard-dark.png" alt="Vokel offline system keyboard inside iOS Messages with live Dynamic Island standby countdown" width="210" /><br />
       <sub><strong>Offline System Keyboard</strong></sub>
     </td>
   </tr>
@@ -138,8 +138,8 @@ Behavior:
 
 - `App/Sources/Core/`: `TinyASRBridge`, `AppleSpeechEngine`, `AudioRecorder`, `AudioStorage` (rotating CAF write-ahead journal + AAC encoding + playback), `LocalSpeakerDiarizer` (CoreML PyAnnote 3.0 + WeSpeaker INT8), `TranslationEngine` (latest-wins coalescing worker), `SpeechReadoutController` (offline TTS), `ContextRefiner` (phonetic guard), `MeetingController`, `MeetingReportGenerator` (Swift Fact Ledger + hierarchical `@Generable` minutes + Markdown export), `MeetingBackgroundRunner` (iOS 26 `BGContinuedProcessingTask` + atomic disk checkpoints), `VokelTransferService` (`.vokel` streaming SHA-256 package import/export), `KeyboardSessionServer` (local loopback bridge for `VokelKeyboard`), `DictationController`, `VocabularyStore`, `L10n`.
 - `App/Sources/Views/`: `RootTabView`, `DictateView`, `HistoryView`, `RecordDetailView`, `MeetingSetupSheet`, `MeetingRecordingView`, `MeetingPrepareSheet`, `ImportRecordingView`, `SettingsView`, `VocabularyView`, `WaveformView`.
-- `VokelKeyboard/`: custom iOS keyboard extension with live local transcription, inline translation, and full Dark Ink / Light Cream theming.
-- `VokelControls/`: Control Center widgets (`Dictate`, `Vokel Keyboard`) and Dynamic Island / Lock Screen Live Activity.
+- `Keyboard/`: custom iOS keyboard extension (`VokelKeyboard`) with live local transcription, inline translation, and full Dark Ink / Light Cream theming.
+- `Controls/`: Control Center widgets (`VokelControls`: `Dictate`, `Vokel Keyboard`) and Dynamic Island / Lock Screen Live Activity.
 - `App/Resources/Localization/`: `Localizable.xcstrings`, `InfoPlist.xcstrings`, `AppShortcuts.xcstrings` (`en`, `fr`, `es`, `de`, `it`, `pt`).
 - `DESIGN.md`: design system tokens and layout budgets.
 
