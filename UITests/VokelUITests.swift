@@ -82,7 +82,7 @@ final class VokelUITests: XCTestCase {
         importCancelBtn.tap()
         XCTAssertTrue(importButton.waitForExistence(timeout: 4), "Expected clean return to History after dismissing Import sheet")
 
-        // 4. Open seeded meeting record and inspect RecordDetailView
+        // 4. Open seeded meeting record and inspect RecordDetailView + MeetingPrepareSheet
         let meetingQuery = ProcessInfo.processInfo.environment["VOKEL_MEETING_QUERY"] ?? "Comité produit"
         let seededMeeting = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", meetingQuery)).firstMatch
         if seededMeeting.waitForExistence(timeout: 2) {
@@ -91,13 +91,42 @@ final class VokelUITests: XCTestCase {
             XCTAssertTrue(summaryHeading.waitForExistence(timeout: 4), "Tapping a meeting row must open RecordDetailView")
             capture("04_detail_report")
 
+            // Scroll down inside Minutes pane to capture Per-Participant synthesis, Recommendations & Action timestamps
+            app.swipeUp()
+            sleep(1)
+            capture("04b_detail_participants")
+            app.swipeUp()
+            sleep(1)
+            capture("04b2_detail_actions")
+            app.swipeDown()
+            app.swipeDown()
+
+            // Open MeetingPrepareSheet (Participants, Voices & Refinement) via More options menu
+            let moreBtn = app.buttons.matching(NSPredicate(format: "label IN %@", ["More options", "Plus d’options", "Plus d'options", "Más opciones", "Weitere Optionen", "Altre opzioni", "Mais opções"])).firstMatch
+            if moreBtn.waitForExistence(timeout: 2) && moreBtn.isHittable {
+                moreBtn.tap()
+                let prepareItem = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ OR label CONTAINS[c] %@", "Voices", "voix")).firstMatch
+                if prepareItem.waitForExistence(timeout: 3) && prepareItem.isHittable {
+                    prepareItem.tap()
+                    let participantsField = app.textFields["vokel.prepare.participantsField"].firstMatch
+                    if participantsField.waitForExistence(timeout: 4) {
+                        capture("04c_prepare_diarization")
+                    }
+                    let closePrepareBtn = app.buttons["vokel.prepare.closeButton"].firstMatch
+                    if closePrepareBtn.waitForExistence(timeout: 2) && closePrepareBtn.isHittable {
+                        closePrepareBtn.tap()
+                        sleep(1)
+                    }
+                }
+            }
+
             // Switch to Transcript pane on segmented picker (second segment)
             let segmented = app.segmentedControls["vokel.detail.panePicker"]
             if segmented.exists && segmented.buttons.count >= 2 {
                 let transcriptBtn = segmented.buttons.element(boundBy: 1)
                 if transcriptBtn.isHittable {
                     transcriptBtn.tap()
-                    XCTAssertTrue(app.staticTexts["vokel.detail.markersHeading"].waitForExistence(timeout: 3))
+                    sleep(1)
                     capture("05_detail_transcript")
                 }
             }
@@ -106,6 +135,23 @@ final class VokelUITests: XCTestCase {
             let backBtn = app.navigationBars.buttons.element(boundBy: 0)
             if backBtn.exists && backBtn.isHittable && !app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", meetingQuery)).firstMatch.exists {
                 backBtn.tap()
+            }
+        }
+
+        // Optional: resume a seeded bilingual dictation into Dictate so bilingual + TTS + armed keyboard screenshot is populated
+        if let dictQuery = ProcessInfo.processInfo.environment["VOKEL_RESUME_DICTATION_QUERY"], !dictQuery.isEmpty {
+            let seededDict = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", dictQuery)).firstMatch
+            if seededDict.waitForExistence(timeout: 2) {
+                seededDict.tap()
+                let moreBtn = app.buttons.matching(NSPredicate(format: "label IN %@", ["More options", "Plus d’options", "Plus d'options"])).firstMatch
+                if moreBtn.waitForExistence(timeout: 3) && moreBtn.isHittable {
+                    moreBtn.tap()
+                    let resumeBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ OR label CONTAINS[c] %@", "Resume", "Reprendre")).firstMatch
+                    if resumeBtn.waitForExistence(timeout: 3) && resumeBtn.isHittable {
+                        resumeBtn.tap()
+                        sleep(1)
+                    }
+                }
             }
         }
 

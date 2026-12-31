@@ -207,7 +207,13 @@ struct HistoryView: View {
             Button(L10n.tr("history.clear_all.action"), role: .destructive) {
                 controller.playback.stop()
                 controller.speechReadout.stop()
+                for rec in controller.history.records {
+                    meetingController.cancelReportGeneration(for: rec.id)
+                    meetingController.cancelAudioProcessing(for: rec.id)
+                    meetingController.clearCheckpoint(for: rec.id)
+                }
                 controller.history.clearAll()
+                meetingController.purgeOrphanedCheckpoints()
                 KeyboardSessionServer.shared.clearSharedLastText()
                 controller.startNewDictationSession()
                 controller.refreshSavedAudioStorage()
@@ -402,6 +408,7 @@ struct HistoryView: View {
         controller.speechReadout.stop()
         meetingController.cancelReportGeneration(for: record.id)
         meetingController.cancelAudioProcessing(for: record.id)
+        meetingController.clearCheckpoint(for: record.id)
         controller.history.delete(id: record.id)
         KeyboardSessionServer.shared.clearSharedLastText()
         if controller.activeRecordID == record.id {

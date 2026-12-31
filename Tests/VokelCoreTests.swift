@@ -595,8 +595,8 @@ final class VokelCoreTests: XCTestCase {
         XCTAssertTrue(markersCtx.contains("02:15 : Budget Q3"))
 
         let steps = await progressLog.steps
-        XCTAssertEqual(steps.count, chunks.count + 1)
-        XCTAssertEqual(steps.first?.0, 1)
+        XCTAssertEqual(steps.count, chunks.count + 2)
+        XCTAssertEqual(steps.first?.0, 0)
         XCTAssertEqual(steps.last?.0, chunks.count + 1)
         XCTAssertEqual(steps.last?.1, chunks.count + 1)
 
@@ -2932,5 +2932,467 @@ final class VokelCoreTests: XCTestCase {
         let importedActions = try XCTUnwrap(imported.meetingReport?.actions)
         XCTAssertEqual(importedActions.count, 2)
         XCTAssertNotEqual(importedActions[0].id, importedActions[1].id, "Imported duplicate action UUIDs must be uniqued")
+    }
+
+    // MARK: - Long-Meeting Continued Processing, Disk Checkpoints & Adaptive Chunking
+
+    private final class CheckpointInterruptibleBackend: MeetingSummarizerBackend, @unchecked Sendable {
+        let cancelAfterChunks: Int?
+        private let lock = NSLock()
+        private(set) var extractedTexts: [String] = []
+        private(set) var finalSynthesisCalls = 0
+
+        init(cancelAfterChunks: Int? = nil) {
+            self.cancelAfterChunks = cancelAfterChunks
+        }
+
+        func availability(for languageCode: String) -> ContextRefinerAvailability { .available }
+
+        func extractChunk(text: String, markersContext: String, languageCode: String) async throws -> ChunkExtractionResult {
+            let callIndex: Int = lock.withLock {
+                let idx = extractedTexts.count
+                if let limit = cancelAfterChunks, idx >= limit {
+                    return -1
+                }
+                extractedTexts.append(text)
+                return idx
+            }
+            if callIndex < 0 {
+                throw CancellationError()
+            }
+            let snippet = String(text.prefix(40))
+            return ChunkExtractionResult(
+                summary: "Summary for \(snippet)",
+                keyPoints: ["Point \(snippet)"],
+                decisions: ["Decision \(snippet)"],
+                actions: [MeetingAction(task: "Follow up \(snippet)", owner: "Elena")],
+                facts: [MeetingFact(kind: .achievement, speaker: "Elena", text: "Completed \(snippet)")],
+                activeSpeakers: ["Elena"]
+            )
+        }
+
+        func synthesizeFinal(title: String?, chunkResults: [ChunkExtractionResult], markersContext: String, languageCode: String) async throws -> MeetingReport {
+            lock.withLock { finalSynthesisCalls += 1 }
+            return MeetingReport(
+                executiveSummary: "Combined \(chunkResults.count) blocks.",
+                keyPoints: chunkResults.flatMap(\.keyPoints),
+                decisions: chunkResults.flatMap(\.decisions),
+                actions: chunkResults.flatMap(\.actions)
+            )
+        }
+    }
+
+    func testMeetingReportCheckpointStoreSaveLoadInvalidationAndPurge() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vokel-cp-store-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = MeetingReportCheckpointStore(directory: dir)
+        let id1 = UUID()
+        let id2 = UUID()
+        let chunks = [
+            TimedTranscriptChunk(text: "Alpha block", startTime: 0, endTime: 60, markersContext: ""),
+            TimedTranscriptChunk(text: "Beta block", startTime: 60, endTime: 120, markersContext: "")
+        ]
+        let sig = MeetingReportCheckpointStore.chunkSignature(
+            chunks: chunks,
+            template: .roundtable,
+            languageCode: "en",
+            participants: ["Elena", "Marcus"]
+        )
+        let cp = MeetingReportCheckpoint(
+            schemaVersion: MeetingReportCheckpoint.currentSchemaVersion,
+            recordID: id1,
+            sourceRevision: 3,
+            languageCode: "en",
+            template: .roundtable,
+            chunkSignature: sig,
+            totalChunks: 4,
+            nextChunkIndex: 2,
+            extractions: [ChunkExtractionResult(summary: "Block 1", keyPoints: ["P1"], decisions: [], actions: [])],
+            allFacts: [],
+            participantSummaries: [],
+            leafProcessed: 2,
+            leafSkipped: 0,
+            sawSafetyFilter: false,
+            deterministicFallbacks: 0,
+            previousSummaryHint: "Block 1",
+            updatedAt: Date()
+        )
+        let run1 = store.claimRun(for: id1)
+        XCTAssertTrue(store.save(cp, runToken: run1))
+
+        // Stale runToken must NEVER overwrite or resurrect a checkpoint once invalidated or superseded.
+        let run2 = store.claimRun(for: id1)
+        XCTAssertFalse(store.save(cp, runToken: run1), "Superseded run token must be rejected on save")
+        XCTAssertFalse(store.delete(recordID: id1, runToken: run1), "Superseded run token must be rejected on delete")
+        XCTAssertTrue(store.save(cp, runToken: run2))
+
+        let summary = try XCTUnwrap(store.peekSummary(recordID: id1, expectedRevision: 3))
+        XCTAssertEqual(summary.completedChunks, 2)
+        XCTAssertEqual(summary.totalChunks, 4)
+        XCTAssertEqual(summary.fraction, 0.5, accuracy: 0.001)
+        XCTAssertNil(store.peekSummary(recordID: id1, expectedRevision: 4), "Stale revision must not surface as resumable")
+
+        let loaded = try XCTUnwrap(store.load(recordID: id1, expectedRevision: 3, expectedSignature: sig, expectedTotalChunks: 4, runToken: run2))
+        XCTAssertEqual(loaded.nextChunkIndex, 2)
+        XCTAssertEqual(loaded.extractions.count, 1)
+
+        // Mismatched totalChunks or signature invalidates and removes the checkpoint cleanly.
+        XCTAssertNil(store.load(recordID: id1, expectedRevision: 3, expectedSignature: sig, expectedTotalChunks: 5, runToken: run2))
+        XCTAssertNil(store.peekSummary(recordID: id1, expectedRevision: 3))
+
+        // Structurally inconsistent checkpoint (leafProcessed + leafSkipped < nextChunkIndex) must be rejected.
+        let corruptCP = MeetingReportCheckpoint(
+            schemaVersion: MeetingReportCheckpoint.currentSchemaVersion,
+            recordID: id1,
+            sourceRevision: 3,
+            languageCode: "en",
+            template: .roundtable,
+            chunkSignature: sig,
+            totalChunks: 4,
+            nextChunkIndex: 3,
+            extractions: [],
+            allFacts: [],
+            participantSummaries: [],
+            leafProcessed: 1,
+            leafSkipped: 0,
+            sawSafetyFilter: false,
+            deterministicFallbacks: 0,
+            previousSummaryHint: nil,
+            updatedAt: Date()
+        )
+        XCTAssertTrue(store.save(corruptCP))
+        XCTAssertNil(store.load(recordID: id1, expectedRevision: 3, expectedSignature: sig, expectedTotalChunks: 4))
+
+        // Re-save id1 and id2, then purge keeping only id1.
+        XCTAssertTrue(store.save(cp))
+        let cp2 = MeetingReportCheckpoint(
+            schemaVersion: cp.schemaVersion,
+            recordID: id2,
+            sourceRevision: 1,
+            languageCode: "en",
+            template: .auto,
+            chunkSignature: sig,
+            totalChunks: 3,
+            nextChunkIndex: 1,
+            extractions: [],
+            allFacts: [],
+            participantSummaries: [],
+            leafProcessed: 1,
+            leafSkipped: 0,
+            sawSafetyFilter: false,
+            deterministicFallbacks: 0,
+            previousSummaryHint: nil,
+            updatedAt: Date()
+        )
+        XCTAssertTrue(store.save(cp2))
+        store.purgeOrphans(keeping: [id1])
+        XCTAssertNotNil(store.peekSummary(recordID: id1, expectedRevision: 3))
+        XCTAssertNil(store.peekSummary(recordID: id2, expectedRevision: 1))
+        XCTAssertTrue(store.invalidateAndDelete(recordID: id1))
+        XCTAssertFalse(store.save(cp, runToken: run2), "Invalidated run must never resurrect a deleted checkpoint")
+    }
+
+    func testMeetingReportGeneratorResumesFromDiskCheckpointWithoutReextracting() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vokel-cp-resume-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = MeetingReportCheckpointStore(directory: dir)
+        let recordID = UUID()
+
+        // Construct 4 distinct ~600-char paragraphs so maxChunkCharacters = 700 yields 4 chunks.
+        let blocks = (1...4).map { idx in
+            "BLOCK_\(idx)_MARKER " + String(repeating: "Discussion on milestone \(idx) with clear deliverables. ", count: 11)
+        }
+        let transcript = blocks.joined(separator: "\n\n")
+
+        // Run 1: cancel after extracting 2 of 4 chunks.
+        let token1 = store.claimRun(for: recordID)
+        let backendRun1 = CheckpointInterruptibleBackend(cancelAfterChunks: 2)
+        let gen1 = MeetingReportGenerator(backend: backendRun1, maxChunkCharacters: 700)
+        do {
+            _ = try await gen1.generateWithCoverage(
+                title: "Long Review",
+                transcript: transcript,
+                segments: nil,
+                markers: [],
+                participants: ["Elena"],
+                template: .standard,
+                audioDurationSeconds: 3600,
+                languageCode: "en",
+                checkpointStore: store,
+                checkpointRecordID: recordID,
+                checkpointRunToken: token1,
+                sourceRevision: 2
+            ) { _, _ in }
+            XCTFail("Expected first run to abort with CancellationError on chunk 3")
+        } catch is CancellationError {
+            // Expected interruption mid-report!
+        }
+
+        XCTAssertEqual(backendRun1.extractedTexts.count, 2, "Run 1 should have extracted exactly chunks 1 and 2")
+        let savedSummary = try XCTUnwrap(store.peekSummary(recordID: recordID, expectedRevision: 2))
+        XCTAssertEqual(savedSummary.completedChunks, 2)
+        XCTAssertEqual(savedSummary.totalChunks, 4)
+
+        // Run 2: resume using the same checkpoint store & revision; chunks 1 and 2 must NOT be re-extracted!
+        let token2 = store.claimRun(for: recordID)
+        let backendRun2 = CheckpointInterruptibleBackend(cancelAfterChunks: nil)
+        let gen2 = MeetingReportGenerator(backend: backendRun2, maxChunkCharacters: 700)
+        let finalResult = try await gen2.generateWithCoverage(
+            title: "Long Review",
+            transcript: transcript,
+            segments: nil,
+            markers: [],
+            participants: ["Elena"],
+            template: .standard,
+            audioDurationSeconds: 3600,
+            languageCode: "en",
+            checkpointStore: store,
+            checkpointRecordID: recordID,
+            checkpointRunToken: token2,
+            sourceRevision: 2
+        ) { _, _ in }
+
+        XCTAssertEqual(backendRun2.extractedTexts.count, 2, "Resumed run must ONLY extract remaining chunks 3 and 4")
+        XCTAssertTrue(backendRun2.extractedTexts.allSatisfy { $0.contains("BLOCK_3_MARKER") || $0.contains("BLOCK_4_MARKER") })
+        XCTAssertFalse(backendRun2.extractedTexts.contains { $0.contains("BLOCK_1_MARKER") || $0.contains("BLOCK_2_MARKER") })
+        XCTAssertEqual(finalResult.coverage.processedBlocks, 4)
+        XCTAssertEqual(finalResult.coverage.totalBlocks, 4)
+        XCTAssertFalse(finalResult.coverage.isPartial)
+        XCTAssertEqual(finalResult.report.keyPoints.count, 4, "Final report must include points from both pre-checkpoint and resumed chunks")
+        // Checkpoint MUST remain on disk until caller confirms HistoryStore persistence!
+        XCTAssertNotNil(store.peekSummary(recordID: recordID, expectedRevision: 2), "Checkpoint must stay on disk until caller persists report")
+        // Explicit restart (`allowCheckpointResume: false`) ignores the on-disk checkpoint and re-extracts all 4 chunks.
+        let token3 = store.claimRun(for: recordID)
+        let backendRun3 = CheckpointInterruptibleBackend(cancelAfterChunks: nil)
+        let gen3 = MeetingReportGenerator(backend: backendRun3, maxChunkCharacters: 700)
+        _ = try await gen3.generateWithCoverage(
+            title: "Long Review",
+            transcript: transcript,
+            segments: nil,
+            markers: [],
+            participants: ["Elena"],
+            template: .standard,
+            audioDurationSeconds: 3600,
+            languageCode: "en",
+            checkpointStore: store,
+            checkpointRecordID: recordID,
+            checkpointRunToken: token3,
+            allowCheckpointResume: false,
+            sourceRevision: 2
+        ) { _, _ in }
+        XCTAssertEqual(backendRun3.extractedTexts.count, 4, "allowCheckpointResume: false must re-extract all chunks from scratch")
+        XCTAssertTrue(store.delete(recordID: recordID, runToken: token3))
+        XCTAssertNil(store.peekSummary(recordID: recordID, expectedRevision: 2))
+    }
+
+    func testHardTimeoutWatchdogReturnsPromptlyEvenWhenOperationIgnoresCancellation() async throws {
+        // Simulates a FoundationModels daemon call that completely ignores cooperative Task cancellation.
+        let started = Date()
+        do {
+            let _: String = try await AppleFoundationMeetingBackend.runWithHardTimeout(timeoutSeconds: 0.15) {
+                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) {
+                        cont.resume()
+                    }
+                }
+                return "too late"
+            }
+            XCTFail("Expected MeetingReportError.timedOut")
+        } catch let err as MeetingReportError {
+            XCTAssertEqual(err, .timedOut)
+        }
+        let elapsed = Date().timeIntervalSince(started)
+        XCTAssertLessThan(elapsed, 0.45, "Hard timeout must return promptly without waiting for un-cancellable operation")
+        // Wait for background stub to drain so the stuck counter returns to 0 cleanly.
+        try await Task.sleep(for: .milliseconds(650))
+    }
+
+    func testLongTranscriptAdaptiveChunkingReconcileCheckpointAndInfoPlistBGTaskConfig() async throws {
+        // 1. A 25,000-char transcript with default production config (2600) uses adaptive 4,200-char chunking (<= 7 chunks instead of ~10).
+        let longBackend = CheckpointInterruptibleBackend(cancelAfterChunks: nil)
+        let defaultGen = MeetingReportGenerator(backend: longBackend)
+        let paragraphs = (1...50).map { idx in
+            "Segment \(idx): " + String(repeating: "Detailed engineering roadmap discussion and metrics. ", count: 10)
+        }
+        let longTranscript = paragraphs.joined(separator: "\n\n")
+        XCTAssertGreaterThanOrEqual(longTranscript.count, 25_000)
+
+        _ = try await defaultGen.generateWithCoverage(
+            title: "Two Hour Meeting",
+            transcript: longTranscript,
+            segments: nil,
+            markers: [],
+            participants: [],
+            template: .standard,
+            audioDurationSeconds: 7200,
+            languageCode: "en"
+        ) { _, _ in }
+        XCTAssertLessThanOrEqual(longBackend.extractedTexts.count, 8, "Long transcripts >= 20k chars should use 4,200-char adaptive chunks")
+        XCTAssertGreaterThanOrEqual(longBackend.extractedTexts.count, 5)
+
+        // 2. reconcileOrphanedGeneratingReports resets an interrupted .generating record to .none (not .failed) when a checkpoint exists.
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vokel-reconcile-cp-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        let store = HistoryStore(fileURL: tmpDir.appendingPathComponent("history.json"), recordingsDirectory: tmpDir)
+        let recWithCP = DictationRecord(
+            kind: .meeting,
+            title: "Interrupted Long Meeting",
+            text: "Transcript",
+            languageCode: "en",
+            engineUsed: "TinyASR",
+            audioDurationSeconds: 3600,
+            processingSeconds: 1.0,
+            reportStatus: .generating
+        )
+        let recWithoutCP = DictationRecord(
+            kind: .meeting,
+            title: "Orphan No Checkpoint",
+            text: "Transcript",
+            languageCode: "en",
+            engineUsed: "TinyASR",
+            audioDurationSeconds: 600,
+            processingSeconds: 1.0,
+            reportStatus: .generating
+        )
+        XCTAssertTrue(store.append(recWithCP))
+        XCTAssertTrue(store.append(recWithoutCP))
+        store.reconcileOrphanedGeneratingReports { rec in rec.id == recWithCP.id }
+        XCTAssertEqual(store.record(for: recWithCP.id)?.reportStatus, MeetingReportStatus.none)
+        XCTAssertNil(store.record(for: recWithCP.id)?.reportError)
+        XCTAssertEqual(store.record(for: recWithoutCP.id)?.reportStatus, .failed)
+
+        // 3. App Info.plist declares `processing` background mode and wildcard BGTask identifier for BGContinuedProcessingTask.
+        let info = try XCTUnwrap(Bundle.main.infoDictionary)
+        let bgModes = info["UIBackgroundModes"] as? [String] ?? []
+        let permitted = info["BGTaskSchedulerPermittedIdentifiers"] as? [String] ?? []
+        XCTAssertTrue(bgModes.contains("processing"), "Info.plist must include UIBackgroundModes -> processing")
+        XCTAssertTrue(
+            permitted.contains("\(MeetingContinuedTaskRunner.wildcardIdentifierPrefix).*"),
+            "Info.plist must declare wildcard BGContinuedProcessingTask identifier"
+        )
+    }
+
+    func testTimedOutChunkHalvesGracefullyInsteadOfFailingWholeReport() async throws {
+        final class TimeoutOnceLargeBackend: MeetingSummarizerBackend, @unchecked Sendable {
+            func availability(for languageCode: String) -> ContextRefinerAvailability { .available }
+            func extractChunk(text: String, markersContext: String, languageCode: String) async throws -> ChunkExtractionResult {
+                if text.count > 700 {
+                    throw MeetingReportError.timedOut
+                }
+                return ChunkExtractionResult(
+                    summary: "Recovered sub-chunk (\(text.count) chars)",
+                    keyPoints: ["Sub-point \(text.prefix(16))"],
+                    decisions: [],
+                    actions: [],
+                    facts: [MeetingFact(kind: .topic, text: "Topic \(text.prefix(16))")]
+                )
+            }
+            func synthesizeFinal(title: String?, chunkResults: [ChunkExtractionResult], markersContext: String, languageCode: String) async throws -> MeetingReport {
+                MeetingReport(
+                    executiveSummary: "Recovered \(chunkResults.count) halves.",
+                    keyPoints: chunkResults.flatMap(\.keyPoints),
+                    decisions: [],
+                    actions: []
+                )
+            }
+        }
+
+        let gen = MeetingReportGenerator(backend: TimeoutOnceLargeBackend(), maxChunkCharacters: 1200)
+        let denseBlock = String(repeating: "Detailed architectural decision regarding on-device processing. ", count: 16)
+        XCTAssertGreaterThan(denseBlock.count, 800)
+
+        let res = try await gen.generateWithCoverage(
+            title: "Dense Block Test",
+            transcript: denseBlock,
+            segments: nil,
+            markers: [],
+            participants: [],
+            template: .standard,
+            audioDurationSeconds: 600,
+            languageCode: "en"
+        ) { _, _ in }
+
+        XCTAssertGreaterThanOrEqual(res.coverage.processedBlocks, 2, "Timed-out block must split and recover its halves")
+        XCTAssertEqual(res.coverage.skippedBlocks, 0)
+        XCTAssertFalse(res.report.keyPoints.isEmpty)
+    }
+
+    func testPreCancelledRunAndHardTimeoutNeverDeadlockAndInferenceStalledPreservesCheckpoint() async throws {
+        // 1. Pre-cancelled Task entering MeetingContinuedTaskRunner.run MUST return immediately without deadlocking!
+        let preCancelledRunnerTask = Task { () -> MeetingContinuedTaskRunner.Outcome<Int> in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await MeetingContinuedTaskRunner.run(title: "Cancelled", initialSubtitle: "Test") { _ in
+                return 42
+            }
+        }
+        let outcome = await preCancelledRunnerTask.value
+        XCTAssertTrue(outcome.wasCancelled, "Pre-cancelled runner task must resolve immediately as cancelled")
+        XCTAssertNil(outcome.value)
+
+        // 2. Pre-cancelled Task entering runWithHardTimeout MUST throw CancellationError immediately without deadlocking!
+        let preCancelledTimeoutTask = Task { () -> Bool in
+            withUnsafeCurrentTask { $0?.cancel() }
+            do {
+                let _: Int = try await AppleFoundationMeetingBackend.runWithHardTimeout(timeoutSeconds: 5.0) { 99 }
+                return false
+            } catch is CancellationError {
+                return true
+            } catch {
+                return false
+            }
+        }
+        let threwCancel = await preCancelledTimeoutTask.value
+        XCTAssertTrue(threwCancel, "Pre-cancelled runWithHardTimeout must throw CancellationError immediately")
+
+        // 3. inferenceStalled stops generation WITHOUT skipping remaining chunks and keeps the checkpoint intact!
+        final class StallingAfterTwoBackend: MeetingSummarizerBackend, @unchecked Sendable {
+            private let lock = NSLock()
+            private var count = 0
+            func availability(for languageCode: String) -> ContextRefinerAvailability { .available }
+            func extractChunk(text: String, markersContext: String, languageCode: String) async throws -> ChunkExtractionResult {
+                let n = lock.withLock { count += 1; return count }
+                if n > 2 { throw MeetingReportError.inferenceStalled }
+                return ChunkExtractionResult(summary: "Chunk \(n)", keyPoints: ["P\(n)"], decisions: [], actions: [])
+            }
+            func synthesizeFinal(title: String?, chunkResults: [ChunkExtractionResult], markersContext: String, languageCode: String) async throws -> MeetingReport {
+                MeetingReport(executiveSummary: "Sum", keyPoints: [], decisions: [], actions: [])
+            }
+        }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vokel-stall-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = MeetingReportCheckpointStore(directory: dir)
+        let recID = UUID()
+        let runToken = store.claimRun(for: recID)
+        let blocks = (1...4).map { idx in "STALL_\(idx) " + String(repeating: "Content sentence for block \(idx). ", count: 16) }
+        let gen = MeetingReportGenerator(backend: StallingAfterTwoBackend(), maxChunkCharacters: 700)
+        do {
+            _ = try await gen.generateWithCoverage(
+                title: "Stall Test",
+                transcript: blocks.joined(separator: "\n\n"),
+                segments: nil,
+                markers: [],
+                participants: [],
+                template: .standard,
+                audioDurationSeconds: 1800,
+                languageCode: "en",
+                checkpointStore: store,
+                checkpointRecordID: recID,
+                checkpointRunToken: runToken,
+                sourceRevision: 1
+            ) { _, _ in }
+            XCTFail("Expected inferenceStalled error")
+        } catch let err as MeetingReportError {
+            XCTAssertEqual(err, .inferenceStalled)
+        }
+        let cp = try XCTUnwrap(store.peekSummary(recordID: recID, expectedRevision: 1))
+        XCTAssertEqual(cp.completedChunks, 2, "inferenceStalled must preserve exact 2/4 checkpoint without skipping chunks 3-4")
+        XCTAssertEqual(cp.totalChunks, 4)
     }
 }

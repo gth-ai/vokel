@@ -44,6 +44,7 @@
 		554E14376A22E1032F17C983 /* AppIntents.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0FC3FB68A191921B232570A0 /* AppIntents.framework */; };
 		581F2425559BF7A4DE3DE267 /* Fixtures in Resources */ = {isa = PBXBuildFile; fileRef = 23F8EE14D7B539101B6437CF /* Fixtures */; };
 		5C20488426D38CDC9A802D1C /* AdaptiveActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C8A2754290D78E43B34CC13 /* AdaptiveActions.swift */; };
+		5CA094010107581C23FF8607 /* MeetingBackgroundRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D3DF7657A75B54ABE6841A3 /* MeetingBackgroundRunner.swift */; };
 		5DCC03EFCB9C16F64085B654 /* VokelTransferPackage.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1F6A7F22A8D48DF0B552F60 /* VokelTransferPackage.swift */; };
 		633362B1B492457F62A5F2F1 /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B40209F6EA9320093033371A /* WidgetKit.framework */; };
 		63AA7B26422363F6BF996063 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B4A88A25E79266D051989A76 /* UIKit.framework */; };
@@ -69,6 +70,7 @@
 		A606FA24ECF5F88A30951594 /* AcadieMarkView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486A6CC8B4FAEECC40282257 /* AcadieMarkView.swift */; };
 		AE7DE8045CD1B440B52781F1 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = B8A530BF0917CAC385A005E8 /* Localizable.xcstrings */; };
 		B218FBC4649B13DF738F8F4D /* HistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0D23C9C1C2649BA374414BF /* HistoryView.swift */; };
+		B3C5027D8B32814743442C8E /* BackgroundTasks.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B9EFB38C91B6BF241EE70618 /* BackgroundTasks.framework */; };
 		B904093F3743F094D8F64DEE /* Continuation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AD41051D42F031F6BD91C34 /* Continuation.swift */; };
 		BB227DCF45F31D27961E03BE /* RecordDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E1F62908965CCE4300DF7F5 /* RecordDetailView.swift */; };
 		C2B439381B41EF8C4ED5C9D1 /* ActivityKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F2A168ED74DC67658F9E1BBF /* ActivityKit.framework */; };
@@ -148,6 +150,7 @@
 		11F62BDFCBC86D43241139C0 /* VocabularyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VocabularyView.swift; sourceTree = "<group>"; };
 		1807F6761FC5EB0DD8600649 /* FoundationModels.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = FoundationModels.framework; path = System/Library/Frameworks/FoundationModels.framework; sourceTree = SDKROOT; };
 		1BC0A42120AF4E51E8A8F7CA /* KeyboardSharedBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardSharedBridge.swift; sourceTree = "<group>"; };
+		1D3DF7657A75B54ABE6841A3 /* MeetingBackgroundRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingBackgroundRunner.swift; sourceTree = "<group>"; };
 		1DAA3862AB5AD92748F3B92C /* VokelKeyboardActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VokelKeyboardActivityAttributes.swift; sourceTree = "<group>"; };
 		1E1F62908965CCE4300DF7F5 /* RecordDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordDetailView.swift; sourceTree = "<group>"; };
 		1FC4FD0FC6BD1F08C663019F /* VokelCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VokelCoreTests.swift; sourceTree = "<group>"; };
@@ -203,6 +206,7 @@
 		B76E140CB1C7623F33E33B2E /* WaveformView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WaveformView.swift; sourceTree = "<group>"; };
 		B8A530BF0917CAC385A005E8 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		B95D872394055BF2A6841D6A /* Network.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Network.framework; path = System/Library/Frameworks/Network.framework; sourceTree = SDKROOT; };
+		B9EFB38C91B6BF241EE70618 /* BackgroundTasks.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = BackgroundTasks.framework; path = System/Library/Frameworks/BackgroundTasks.framework; sourceTree = SDKROOT; };
 		B9FD5CB425BB9477E99B9EDF /* Licenses */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Licenses; path = App/Resources/Licenses; sourceTree = SOURCE_ROOT; };
 		BAF0507B54ACF2D58EDEF579 /* sounds */ = {isa = PBXFileReference; lastKnownFileType = folder; name = sounds; path = App/Resources/sounds; sourceTree = SOURCE_ROOT; };
 		BBBFD394904722A24571F55D /* MeetingReportGenerator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingReportGenerator.swift; sourceTree = "<group>"; };
@@ -252,6 +256,7 @@
 				481C54ECF59CE59FC76582D2 /* FoundationModels.framework in Frameworks */,
 				554E14376A22E1032F17C983 /* AppIntents.framework in Frameworks */,
 				23EEB54BC7BD5C9D9862ACAF /* ActivityKit.framework in Frameworks */,
+				B3C5027D8B32814743442C8E /* BackgroundTasks.framework in Frameworks */,
 				035B46308316D748444673EF /* WidgetKit.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -309,6 +314,7 @@
 				F2A168ED74DC67658F9E1BBF /* ActivityKit.framework */,
 				0FC3FB68A191921B232570A0 /* AppIntents.framework */,
 				749C57086E91116B96E81A72 /* AVFoundation.framework */,
+				B9EFB38C91B6BF241EE70618 /* BackgroundTasks.framework */,
 				4C0D58A17D894290B33179AB /* CoreML.framework */,
 				1807F6761FC5EB0DD8600649 /* FoundationModels.framework */,
 				4C3F66466B9C7AB95ED3F9AC /* NaturalLanguage.framework */,
@@ -338,6 +344,7 @@
 				91FEC33CE2849ECE9A922D0C /* KeyboardSessionServer.swift */,
 				9DBEBB29499942A70A5D0CD5 /* L10n.swift */,
 				67EBFA1D3831F2D23C55E15D /* LocalSpeakerDiarizer.swift */,
+				1D3DF7657A75B54ABE6841A3 /* MeetingBackgroundRunner.swift */,
 				55930AF9FE934C00EF13ED2A /* MeetingController.swift */,
 				BBBFD394904722A24571F55D /* MeetingReportGenerator.swift */,
 				C40C0FF6FE6D5C7D9430906B /* SoundCues.swift */,
@@ -740,6 +747,7 @@
 				455EB49F2F9B3E5298D47F98 /* KeyboardStandbyIntents.swift in Sources */,
 				D87B63C7717DA09EBBA8638A /* L10n.swift in Sources */,
 				84E331EBA92E6D8CCF9CAA27 /* LocalSpeakerDiarizer.swift in Sources */,
+				5CA094010107581C23FF8607 /* MeetingBackgroundRunner.swift in Sources */,
 				3329E58A0D90BA0950B7F298 /* MeetingController.swift in Sources */,
 				2F7C9C789BC64ABD34DD6F18 /* MeetingPrepareSheet.swift in Sources */,
 				0303EE6BFF6726995F479BB4 /* MeetingRecordingView.swift in Sources */,

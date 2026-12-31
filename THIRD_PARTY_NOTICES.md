@@ -39,5 +39,5 @@ On-device speaker diarization uses modified CoreML conversions published by
 ## Apple System Frameworks
 
 Vokel uses native iOS/iPadOS system frameworks: SwiftUI, AVFoundation, CoreML, Accelerate,
-NaturalLanguage, Speech, Translation, FoundationModels, AppIntents, ActivityKit, WidgetKit,
-and UniformTypeIdentifiers.
+NaturalLanguage, Speech, Translation, FoundationModels, BackgroundTasks, AppIntents,
+ActivityKit, WidgetKit, and UniformTypeIdentifiers.

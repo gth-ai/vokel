@@ -35,6 +35,7 @@ struct VokelApp: App {
                 .task {
                     VokelTransferService.cleanupStaleTemporaryFiles()
                     await meetingController.recoverOrphanedSessionsIfNeeded()
+                    meetingController.purgeOrphanedCheckpoints()
                     if !KeyboardSessionServer.shared.isActiveOrArming {
                         _ = VokelSharedKeychain.updateSession { snap in
                             snap.port = 0

@@ -1,12 +1,12 @@
 # Vokel
 
-**On-device voice dictation, real-time offline translation, and Meeting Mode with local structured minutes for iPhone and iPad.**
+**On-device voice dictation, offline system keyboard, real-time offline translation, local neural speaker diarization, and Meeting Mode with structured per-participant minutes for iPhone and iPad.**
 
 100% local processing. No accounts, no cloud servers, and no audio ever leaves your device.
 
 ## Screenshots
 
-### iPhone (Dark Ink default & Light Cream theme)
+### Core Dictation, Minutes & Themes (iPhone)
 
 <table>
   <tr>
@@ -29,26 +29,62 @@
   </tr>
 </table>
 
+### Diarization, Per-Participant Minutes, Cross-Device Import & Offline Keyboard (iPhone)
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/iphone-diarization-prepare-dark.png" alt="Vokel on-device CoreML voice diarization and participant naming sheet" width="210" /><br />
+      <sub><strong>Voice Diarization &amp; Naming</strong></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/iphone-participants-minutes-dark.png" alt="Vokel per-participant meeting minutes with achievements, objectives, and commitments" width="210" /><br />
+      <sub><strong>Per-Participant Minutes</strong></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/iphone-import-dark.png" alt="Vokel cross-device .vokel package and separate audio/transcript import sheet" width="210" /><br />
+      <sub><strong>Cross-Device Import</strong></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/iphone-keyboard-armed-dark.png" alt="Vokel offline system keyboard active session banner on iPhone" width="210" /><br />
+      <sub><strong>Offline System Keyboard</strong></sub>
+    </td>
+  </tr>
+</table>
+
 ### iPad Pro (`NavigationSplitView`)
 
 <p align="center">
-  <img src="docs/screenshots/ipad-meeting-dark.png" alt="Vokel on iPad Pro with NavigationSplitView history sidebar and full on-device meeting minutes" width="760" /><br />
-  <sub><strong>iPad Pro:</strong> History sidebar paired with full local meeting minutes (Executive Summary, Key Points, Decisions, interactive Action Items, timestamped Markers, and built-in audio player).</sub>
+  <img src="docs/screenshots/ipad-meeting-dark.png" alt="Vokel on iPad Pro with NavigationSplitView history sidebar and per-participant on-device meeting minutes" width="760" /><br />
+  <sub><strong>iPad Pro:</strong> History sidebar paired with full local meeting minutes (Executive Summary, Per-Participant Achievements/Objectives/Commitments, Key Points, Decisions, clickable timestamped Action Items, and built-in audio player).</sub>
 </p>
 
 ## Highlights
 
-- **Real-time on-device transcription**: powered by [tinyasr](https://github.com/dkaraush/tinyasr) (INT4 quantized models, Silero VAD, TinyLID auto FR/EN detection, TinyPar paragraphing) with optional Apple Speech fallback on iOS 26+.
-- **Runs while locked**: background audio capture (`UIBackgroundModes: audio`) and background finalization continue seamlessly when your iPhone or iPad screen is locked or when switching apps.
-- **Real-time offline translation**: live coalescing translation across all 6 bundled languages using Apple's on-device `Translation` framework.
+- **Real-time on-device transcription**: powered by [tinyasr](https://github.com/dkaraush/tinyasr) (INT4 quantized models, Silero VAD, TinyLID multilingual auto-detection, TinyPar paragraphing) with optional Apple Speech fallback on iOS 26+.
+- **Offline System Keyboard (`VokelKeyboard`)**:
+  - Dictate and live-translate offline inside any iOS app (Messages, Mail, Telegram, Notes, Safari) over a local App Group loopback bridge (`127.0.0.1` + ephemeral Keychain token).
+  - Arm or stop the 15-minute standby bridge directly from **Control Center** without leaving your current app, with live countdown status in the **Dynamic Island** and on the Lock Screen.
+- **Runs while locked**:
+  - Background audio capture (`UIBackgroundModes: audio`) continues seamlessly when your iPhone or iPad screen is locked or when switching apps.
+  - Native iOS 26 **`BGContinuedProcessingTask`** (`UIBackgroundModes: processing`) plus atomic block-by-block disk checkpoints keep multi-hour meeting reports, local diarization, and refined re-transcription running while locked and allow instant 1-tap **Resume** if iOS suspends execution.
+- **Real-time offline translation & local speech readout**:
+  - Live coalescing translation across all 6 bundled languages using Apple's on-device `Translation` framework.
+  - Built-in **offline voice readout** (`AVSpeechSynthesizer`) with regional voice matching, speed presets, and optional auto-speak for translated output.
 - **Contextual homophone refinement**: optional on-device Apple `FoundationModels` proofreading guarded by a deterministic phonetic verifier (fixes clear homophones without paraphrasing, always 1-tap undoable).
-- **Meeting Mode & structured minutes**:
-  - Multilingual auto-detection across active meeting languages (e.g. FR/EN, ES/EN) using on-device `TinyLID`, switching speech models seamlessly per speaker turn and tagging each segment.
-  - Disk-backed continuous audio capture (`CAF` -> compact `.m4a` AAC, ~360 KB/min) so multi-hour meetings keep flat memory usage.
-  - Pause/resume, phone-call interruption recovery, live timestamped segments, and 1-tap markers (also triggered via the iPhone Action Button during an active meeting).
-  - Hierarchical block-by-block on-device meeting minutes (**Executive Summary**, **Key Points**, **Decisions**, interactive **Action Items** checklist) plus native `.md` Markdown and `.m4a` audio export.
+- **On-device neural speaker diarization & refined re-transcription**:
+  - 100% local CoreML speaker separation using **PyAnnote 3.0** segmentation + **WeSpeaker ResNet34-LM INT8** embeddings running on the Apple Neural Engine.
+  - Audition each detected voice with solo 5-second clips, rename or assign speakers, and optionally run full-context TinyASR beam re-transcription seeded with your meeting participants and domain glossary.
+- **Meeting Mode & fact-ledger structured minutes**:
+  - Multilingual code-switching across active meeting languages (e.g. FR/EN, ES/EN) using on-device `TinyLID`, tagging each timestamped segment cleanly.
+  - Disk-backed rotating `CAF` write-ahead journal -> compact `.m4a` AAC (~360 KB/min) with automatic crash recovery on relaunch so multi-hour meetings keep flat memory usage.
+  - Pause/resume, phone-call interruption recovery, and 1-tap timestamped markers (also triggered via the iPhone Action Button during an active meeting).
+  - Lossless Swift **Fact Ledger** + hierarchical on-device Apple `FoundationModels` synthesis (**Auto**, **Standard**, and **Roundtable / Per-Speaker** templates) producing **Executive Summary**, per-participant **Achievements / Objectives / Commitments**, **Key Points**, **Decisions**, **Recommendations**, and interactive **Action Items** with clickable segment-level audio timestamps.
+- **Cross-device `.vokel` transfer & multi-source import**:
+  - Export and import portable `.vokel` packages (manifest, transcript, segments, markers, speaker profiles, and `.m4a` audio protected by streaming SHA-256 checksums) over AirDrop or Files, e.g. record a meeting on an iPad and generate Apple Intelligence minutes on an iPhone.
+  - Also import external audio files (`.m4a`, `.mp3`, `.wav`, `.caf`) and/or plain text or Markdown transcripts (`.txt`, `.md`).
 - **Personal vocabulary**: add custom proper nouns and acronyms, or learn from your edits locally.
-- **iPhone & iPad native layout**: compact iPhone navigation stack, iPad side-by-side bilingual workspace and `NavigationSplitView` history, Dynamic Type up to Accessibility sizes, and WCAG AA contrast in light and dark modes.
+- **iPhone & iPad native layout**: compact iPhone navigation stack, iPad side-by-side bilingual workspace and `NavigationSplitView` history, Dynamic Type up to Accessibility sizes, and WCAG AA contrast in Dark Ink and Light Cream themes.
 - **6-language interface**: full localization in **English, French, Spanish, German, Italian, and Portuguese** (`Localizable.xcstrings`, `InfoPlist.xcstrings`, `AppShortcuts.xcstrings`).
 
 ## Requirements
@@ -56,11 +92,11 @@
 - macOS with **Xcode 26+** (iOS / iPadOS 26.0 deployment target)
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
 - [Rust](https://rustup.rs/) (`rustup`) to compile `TinyASR.xcframework` for iOS arm64 & Simulator arm64
-- On-device contextual refinement and meeting minutes require an Apple Intelligence-compatible device running iOS/iPadOS 26+. Core dictation, live transcription, audio recording, and offline translation work independently.
+- On-device contextual refinement and meeting minutes require an Apple Intelligence-compatible device running iOS/iPadOS 26+. Core dictation, offline keyboard, live transcription, speaker diarization, `.vokel` import/export, offline translation, and local voice readout work independently.
 
 ## Quick Start (Build from Source)
 
-1. Clone the repository and fetch upstream models + build `TinyASR.xcframework`:
+1. Clone the repository, download upstream TinyASR INT4 + SHA-256 verified CoreML diarization models, and build `TinyASR.xcframework`:
 
    ```bash
    git clone https://github.com/gth-ai/vokel.git
@@ -90,18 +126,20 @@
 
 ## Action Button, Control Center & Shortcuts
 
-On iPhone models with an Action Button (iOS 26+), you can trigger Vokel in either of two ways:
-- **Controls (fastest)**: go to **Settings > Action Button > Controls > Choose a Control > Vokel (`Dictate`)** (also available in **Control Center** and on the **Lock Screen**).
+On iPhone models with an Action Button (iOS 26+), you can trigger Vokel in two ways:
+- **Controls (fastest)**: go to **Settings > Action Button > Controls > Choose a Control > Vokel** (`Dictate` or `Vokel Keyboard`, also available in **Control Center** and on the **Lock Screen**).
 - **Shortcut**: go to **Settings > Action Button > Shortcut** and select **Dictate with Vokel**.
 
 Behavior:
-- When idle: opens Vokel and starts/stops local dictation immediately.
-- During an active Meeting: drops a timestamped marker without interrupting recording.
+- **Dictate**: when idle, opens Vokel and starts/stops local dictation; during an active Meeting, drops a timestamped marker without interrupting recording.
+- **Vokel Keyboard (Control Center)**: arms or stops the offline keyboard audio bridge directly in the background without leaving your current app.
 
 ## Architecture Overview
 
-- `App/Sources/Core/`: `TinyASRBridge`, `AppleSpeechEngine`, `AudioRecorder`, `AudioStorage` (disk streaming + AAC encoding + playback), `TranslationEngine` (latest-wins coalescing worker), `ContextRefiner` (phonetic guard), `MeetingController`, `MeetingReportGenerator` (hierarchical chunked `@Generable` minutes + Markdown export), `DictationController`, `VocabularyStore`, `L10n`.
-- `App/Sources/Views/`: `RootTabView`, `DictateView`, `HistoryView`, `RecordDetailView`, `MeetingSetupSheet`, `MeetingRecordingView`, `SettingsView`, `VocabularyView`, `WaveformView`.
+- `App/Sources/Core/`: `TinyASRBridge`, `AppleSpeechEngine`, `AudioRecorder`, `AudioStorage` (rotating CAF write-ahead journal + AAC encoding + playback), `LocalSpeakerDiarizer` (CoreML PyAnnote 3.0 + WeSpeaker INT8), `TranslationEngine` (latest-wins coalescing worker), `SpeechReadoutController` (offline TTS), `ContextRefiner` (phonetic guard), `MeetingController`, `MeetingReportGenerator` (Swift Fact Ledger + hierarchical `@Generable` minutes + Markdown export), `MeetingBackgroundRunner` (iOS 26 `BGContinuedProcessingTask` + atomic disk checkpoints), `VokelTransferService` (`.vokel` streaming SHA-256 package import/export), `KeyboardSessionServer` (local loopback bridge for `VokelKeyboard`), `DictationController`, `VocabularyStore`, `L10n`.
+- `App/Sources/Views/`: `RootTabView`, `DictateView`, `HistoryView`, `RecordDetailView`, `MeetingSetupSheet`, `MeetingRecordingView`, `MeetingPrepareSheet`, `ImportRecordingView`, `SettingsView`, `VocabularyView`, `WaveformView`.
+- `VokelKeyboard/`: custom iOS keyboard extension with live local transcription, inline translation, and full Dark Ink / Light Cream theming.
+- `VokelControls/`: Control Center widgets (`Dictate`, `Vokel Keyboard`) and Dynamic Island / Lock Screen Live Activity.
 - `App/Resources/Localization/`: `Localizable.xcstrings`, `InfoPlist.xcstrings`, `AppShortcuts.xcstrings` (`en`, `fr`, `es`, `de`, `it`, `pt`).
 - `DESIGN.md`: design system tokens and layout budgets.
 
@@ -112,3 +150,4 @@ See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full upstream attributi
 - [caliperdynamics/TinyDictate](https://github.com/caliperdynamics/TinyDictate) (GNU GPL-3.0-or-later)
 - [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr) (GNU GPL-3.0-or-later with App Store exception; models trained on YODAS v3, CC BY 3.0)
 - [snakers4/silero-vad](https://github.com/snakers4/silero-vad) (MIT)
+- [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0) (MIT) and [WeSpeaker VoxCeleb ResNet34-LM](https://huggingface.co/pyannote/wespeaker-voxceleb-resnet34-LM) (CC-BY-4.0), CoreML conversions by [Fluid Inference](https://huggingface.co/FluidInference/speaker-diarization-coreml)

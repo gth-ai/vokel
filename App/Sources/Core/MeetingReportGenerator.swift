@@ -1,5 +1,6 @@
 import Foundation
 import FoundationModels
+import os
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -9,6 +10,8 @@ enum MeetingReportError: LocalizedError, Equatable {
     case safetyFiltered
     case contextExceeded
     case rateLimited
+    case timedOut
+    case inferenceStalled
 
     var errorDescription: String? {
         switch self {
@@ -22,6 +25,10 @@ enum MeetingReportError: LocalizedError, Equatable {
             return L10n.tr("error.meeting.context_exceeded")
         case .rateLimited:
             return L10n.tr("error.meeting.rate_limited")
+        case .timedOut:
+            return L10n.tr("error.meeting.timed_out")
+        case .inferenceStalled:
+            return L10n.tr("error.meeting.inference_stalled")
         }
     }
 }
@@ -89,7 +96,7 @@ struct MeetingFact: Codable, Equatable, Sendable {
     }
 }
 
-struct ChunkExtractionResult: Sendable, Equatable {
+struct ChunkExtractionResult: Codable, Sendable, Equatable {
     let summary: String
     let keyPoints: [String]
     let decisions: [String]
@@ -730,6 +737,9 @@ actor AppleFoundationMeetingBackend: MeetingSummarizerBackend {
     }
 
     private nonisolated static func mapFoundationError(_ error: Error) -> Error {
+        if error is MeetingReportError || error is CancellationError {
+            return error
+        }
         if #available(iOS 27.0, *), let lmErr = error as? LanguageModelError {
             switch lmErr {
             case .guardrailViolation, .refusal:
@@ -785,6 +795,181 @@ actor AppleFoundationMeetingBackend: MeetingSummarizerBackend {
         )
     }
 
+    private final class HardTimeoutRaceBox<T: Sendable>: Sendable {
+        struct State: Sendable {
+            var resolved = false
+            var opFinished = false
+            var countedAsInFlight = false
+            var opTask: Task<Void, Never>?
+            var timerTask: Task<Void, Never>?
+            var resume: (@Sendable (Result<T, Error>) -> Void)?
+        }
+        let lock = OSAllocatedUnfairLock(initialState: State())
+    }
+
+    private static let stuckInferenceCallsLock = OSAllocatedUnfairLock(initialState: 0)
+
+    /// Hard-deadline race using two unstructured tasks and a single-resume continuation so that even
+    /// if the underlying FoundationModels daemon ignores cooperative cancellation, the caller always
+    /// regains control at `timeoutSeconds` instead of deadlocking `withThrowingTaskGroup`.
+    static func runWithHardTimeout<T: Sendable>(
+        timeoutSeconds: Double,
+        operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try Task.checkCancellation()
+        let currentStuck = stuckInferenceCallsLock.withLock { $0 }
+        guard currentStuck < 2 else {
+            throw MeetingReportError.inferenceStalled
+        }
+
+        let box = HardTimeoutRaceBox<T>()
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
+                let resumedOnce = OSAllocatedUnfairLock(initialState: false)
+                @Sendable func resolve(_ result: Result<T, Error>) {
+                    let canResume = resumedOnce.withLock { flag -> Bool in
+                        if flag { return false }
+                        flag = true
+                        return true
+                    }
+                    if canResume {
+                        continuation.resume(with: result)
+                    }
+                }
+
+                let alreadyResolved = box.lock.withLock { s -> Bool in
+                    if s.resolved { return true }
+                    s.resume = resolve
+                    return false
+                }
+                if alreadyResolved || Task.isCancelled {
+                    box.lock.withLock { s in
+                        s.resolved = true
+                        s.resume = nil
+                    }
+                    resolve(.failure(CancellationError()))
+                    return
+                }
+
+                let opTask = Task {
+                    let shouldSkip = box.lock.withLock { s -> Bool in
+                        if s.resolved || Task.isCancelled {
+                            s.opFinished = true
+                            if s.countedAsInFlight {
+                                s.countedAsInFlight = false
+                                stuckInferenceCallsLock.withLock { $0 = max(0, $0 - 1) }
+                            }
+                            return true
+                        }
+                        return false
+                    }
+                    if shouldSkip { return }
+
+                    let outcome: Result<T, Error>
+                    do {
+                        outcome = .success(try await operation())
+                    } catch {
+                        outcome = .failure(error)
+                    }
+
+                    let (timerToCancel, handler) = box.lock.withLock { s -> (Task<Void, Never>?, (@Sendable (Result<T, Error>) -> Void)?) in
+                        s.opTask = nil
+                        s.opFinished = true
+                        if s.resolved {
+                            if s.countedAsInFlight {
+                                s.countedAsInFlight = false
+                                stuckInferenceCallsLock.withLock { $0 = max(0, $0 - 1) }
+                            }
+                            return (nil, nil)
+                        }
+                        s.resolved = true
+                        let t = s.timerTask
+                        s.timerTask = nil
+                        let h = s.resume
+                        s.resume = nil
+                        return (t, h)
+                    }
+                    timerToCancel?.cancel()
+                    handler?(outcome)
+                }
+
+                let timerTask = Task {
+                    do {
+                        try await Task.sleep(for: .seconds(timeoutSeconds))
+                    } catch {
+                        return
+                    }
+                    let (opToCancel, handler) = box.lock.withLock { s -> (Task<Void, Never>?, (@Sendable (Result<T, Error>) -> Void)?) in
+                        s.timerTask = nil
+                        if s.resolved { return (nil, nil) }
+                        s.resolved = true
+                        if !s.opFinished && !s.countedAsInFlight {
+                            s.countedAsInFlight = true
+                            stuckInferenceCallsLock.withLock { $0 += 1 }
+                        }
+                        let o = s.opTask
+                        let h = s.resume
+                        s.resume = nil
+                        return (o, h)
+                    }
+                    opToCancel?.cancel()
+                    handler?(.failure(MeetingReportError.timedOut))
+                }
+
+                let cancelBoth = box.lock.withLock { s -> Bool in
+                    if s.resolved {
+                        if !s.opFinished && !s.countedAsInFlight {
+                            s.countedAsInFlight = true
+                            stuckInferenceCallsLock.withLock { $0 += 1 }
+                        }
+                        return true
+                    }
+                    s.opTask = opTask
+                    s.timerTask = timerTask
+                    return false
+                }
+                if cancelBoth {
+                    opTask.cancel()
+                    timerTask.cancel()
+                }
+            }
+        } onCancel: {
+            let (opToCancel, timerToCancel, handler) = box.lock.withLock { s -> (Task<Void, Never>?, Task<Void, Never>?, (@Sendable (Result<T, Error>) -> Void)?) in
+                let o = s.opTask
+                let t = s.timerTask
+                s.timerTask = nil
+                if s.resolved { return (o, t, nil) }
+                s.resolved = true
+                if o != nil && !s.opFinished && !s.countedAsInFlight {
+                    s.countedAsInFlight = true
+                    stuckInferenceCallsLock.withLock { $0 += 1 }
+                }
+                let h = s.resume
+                s.resume = nil
+                return (o, t, h)
+            }
+            opToCancel?.cancel()
+            timerToCancel?.cancel()
+            handler?(.failure(CancellationError()))
+        }
+    }
+
+    private nonisolated static func respondWithTimeout<T: Generable & Sendable>(
+        model: SystemLanguageModel,
+        instructions: String,
+        prompt: String,
+        generating type: T.Type,
+        timeoutSeconds: Double = 75.0
+    ) async throws -> T {
+        try await runWithHardTimeout(timeoutSeconds: timeoutSeconds) {
+            let session = LanguageModelSession(model: model, instructions: instructions)
+            let options = GenerationOptions(samplingMode: .greedy, temperature: 0.0)
+            let response = try await session.respond(to: prompt, generating: type, options: options)
+            return response.content
+        }
+    }
+
     func extractChunk(
         text: String,
         markersContext: String,
@@ -800,24 +985,16 @@ actor AppleFoundationMeetingBackend: MeetingSummarizerBackend {
 
         let langName = DictationLanguage.displayName(forCode: languageCode)
         var instructions = """
-        You extract structured, factual meeting facts strictly in \(langName).
-        The transcript may contain multiple spoken languages and multiple speakers.
-        Strict rules:
-        - Classify each fact accurately:
-          * "achievement": already completed in the past (NEVER classify past accomplishments as "commitment").
-          * "objective": future goal, wish, or priority.
-          * "commitment": concrete upcoming action item or dated next step.
-          * "decision": collective decision explicitly agreed upon.
-          * "recommendation": shared advice or lesson given during the discussion.
-          * "topic": important discussion point.
-        - Preserve who spoke when speaker labels or explicit turn handoffs establish it. Do NOT confuse a mentioned person with the speaker.
-        - Never invent a name, fact, or date. If speaker or dueDate is unknown, output "" (empty string) and NEVER write "non spécifié", "inconnu", "unknown", or "N/A".
-        - Exclude call logistics, microphone checks, browser restarts, or audio interruptions.
-        - Never put speaker names or dates in parentheses inside the fact text.
+        Extract factual meeting items strictly in \(langName). Multi-language/multi-speaker transcripts allowed.
+        Rules:
+        - kind: "achievement" (past completed, NEVER "commitment"), "objective" (future goal), "commitment" (concrete upcoming action), "decision" (agreed), "recommendation" (advice), "topic" (discussion point).
+        - speaker vs owner: preserve who spoke; set owner ONLY when someone is explicitly responsible for a commitment.
+        - Never invent names/dates; leave unknown fields "" (never "non spécifié", "inconnu", "unknown", "N/A").
+        - Ignore mic checks, browser restarts, call glitches, or interruptions. No parenthetical speaker/date inside text.
         """
         if !participants.isEmpty {
             let cappedParticipants = String(participants.joined(separator: ", ").prefix(400))
-            instructions += "\n- Known participants (use only when supported by the excerpt): \(cappedParticipants)."
+            instructions += "\n- Known participants: \(cappedParticipants)."
         }
 
         var prompt = ""
@@ -832,15 +1009,17 @@ actor AppleFoundationMeetingBackend: MeetingSummarizerBackend {
             prompt += "\n\nUser markers:\n\(String(markersContext.prefix(350)))"
         }
 
-        let session = LanguageModelSession(model: model, instructions: instructions)
-        let options = GenerationOptions(samplingMode: .greedy, temperature: 0.0)
-        let response: LanguageModelSession.Response<GenerableChunkExtraction>
+        let content: GenerableChunkExtraction
         do {
-            response = try await session.respond(to: prompt, generating: GenerableChunkExtraction.self, options: options)
+            content = try await Self.respondWithTimeout(
+                model: model,
+                instructions: instructions,
+                prompt: prompt,
+                generating: GenerableChunkExtraction.self
+            )
         } catch {
             throw Self.mapFoundationError(error)
         }
-        let content = response.content
 
         var facts: [MeetingFact] = []
         var keyPoints: [String] = []
@@ -945,7 +1124,8 @@ actor AppleFoundationMeetingBackend: MeetingSummarizerBackend {
             isConfirmed: isConfirmed,
             facts: facts
         )
-        guard facts.count >= 2 else { return fallback }
+        // Small fact sets (<= 3) are already crisp & lossless deterministically; reserve LLM rewrite for rich participants.
+        guard facts.count >= 4 else { return fallback }
 
         let model = Self.makeModel()
         guard model.isAvailable else { return fallback }
@@ -983,11 +1163,13 @@ actor AppleFoundationMeetingBackend: MeetingSummarizerBackend {
             digest += line
         }
 
-        let session = LanguageModelSession(model: model, instructions: instructions)
-        let options = GenerationOptions(samplingMode: .greedy, temperature: 0.0)
         do {
-            let response = try await session.respond(to: digest, generating: GenerableParticipantSummary.self, options: options)
-            let c = response.content
+            let c = try await Self.respondWithTimeout(
+                model: model,
+                instructions: instructions,
+                prompt: digest,
+                generating: GenerableParticipantSummary.self
+            )
             let summary = MeetingReportFieldSanitizer.cleanSummaryText(c.summary)
             return ParticipantSummary(
                 name: name,
@@ -997,7 +1179,14 @@ actor AppleFoundationMeetingBackend: MeetingSummarizerBackend {
                 objectives: Self.cleanList(c.objectives),
                 commitments: Self.cleanList(c.commitments)
             )
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
+            let mapped = Self.mapFoundationError(error)
+            if let reportErr = mapped as? MeetingReportError,
+               reportErr == .rateLimited || reportErr == .inferenceStalled {
+                throw reportErr
+            }
             return fallback
         }
     }
@@ -1096,15 +1285,17 @@ actor AppleFoundationMeetingBackend: MeetingSummarizerBackend {
             digest += "Markers:\n\(String(markersContext.prefix(300)))\n"
         }
 
-        let session = LanguageModelSession(model: model, instructions: instructions)
-        let options = GenerationOptions(samplingMode: .greedy, temperature: 0.0)
-        let response: LanguageModelSession.Response<GenerableGlobalSynthesis>
+        let content: GenerableGlobalSynthesis
         do {
-            response = try await session.respond(to: digest, generating: GenerableGlobalSynthesis.self, options: options)
+            content = try await Self.respondWithTimeout(
+                model: model,
+                instructions: instructions,
+                prompt: digest,
+                generating: GenerableGlobalSynthesis.self
+            )
         } catch {
             throw Self.mapFoundationError(error)
         }
-        let content = response.content
 
         // Keep actions and grounded decisions strictly sourced from typed Swift extractions (never re-introduce ungrounded LLM decisions).
         let combinedActions = Self.cleanActions(chunkResults.flatMap(\.actions))
@@ -1421,13 +1612,31 @@ final class MeetingReportGenerator: Sendable {
         template: MeetingReportTemplate = .auto,
         audioDurationSeconds: Double = 0,
         languageCode: String,
+        checkpointStore: MeetingReportCheckpointStore? = nil,
+        checkpointRecordID: UUID? = nil,
+        checkpointRunToken: UUID? = nil,
+        allowCheckpointResume: Bool = true,
+        sourceRevision: Int = 0,
+        onBaselineReady: (@Sendable (Int, Int) async -> Void)? = nil,
         onProgress: @escaping @Sendable (Int, Int) async -> Void
     ) async throws -> MeetingReportGenerationResult {
+        // Adaptive chunk sizing for multi-hour meetings (~2x faster while staying safely inside the 4,096-token window;
+        // extractChunkResilient still halves automatically if any dense chunk triggers contextExceeded or timedOut).
+        let speechCharCount: Int = {
+            if let segs = segments, !segs.isEmpty {
+                return segs.filter(\.isSpeech).reduce(0) { $0 + $1.text.count }
+            }
+            return transcript.count
+        }()
+        let isLongTranscript = speechCharCount >= 20_000
+        let effectiveChunkCharacters = (maxChunkCharacters == 2600 && isLongTranscript) ? 4_200 : maxChunkCharacters
+        let effectiveFanIn = (maxReductionFanIn == 6 && isLongTranscript) ? 8 : maxReductionFanIn
+
         let timedChunks = Self.buildTimedChunks(
             segments: segments,
             markers: markers,
             fallbackTranscript: transcript,
-            maxCharacters: maxChunkCharacters
+            maxCharacters: effectiveChunkCharacters
         )
         guard !timedChunks.isEmpty else {
             throw MeetingReportError.emptyTranscript
@@ -1446,26 +1655,86 @@ final class MeetingReportGenerator: Sendable {
         let compactMarkersSummary = Self.formatMarkers(markers, maxCharacters: 450)
         let extraReductionSteps = Self.estimatedReductionSteps(
             chunkCount: timedChunks.count,
-            fanIn: maxReductionFanIn
+            fanIn: effectiveFanIn
         )
-        let estimatedSpeakerSteps = template == .standard ? 0 : min(knownSpeakers.count, 6)
-        let totalSteps = timedChunks.count > 1
+        let estimatedSpeakerSteps = template == .standard ? 0 : min(knownSpeakers.count, 12)
+        // Reserve 1 final unit for global synthesis + persistence so progress never sits at 100% mid-work.
+        var totalSteps = timedChunks.count > 1
             ? timedChunks.count + estimatedSpeakerSteps + extraReductionSteps + 1
             : 1
-        var currentStep = 0
+
+        let chunkSignature = MeetingReportCheckpointStore.chunkSignature(
+            chunks: timedChunks,
+            template: template,
+            languageCode: languageCode,
+            participants: declaredParticipants
+        )
 
         var extractions: [ChunkExtractionResult] = []
         var allFacts: [MeetingFact] = []
+        var restoredParticipants: [ParticipantSummary] = []
         var sawSafetyFilter = false
         var leafProcessed = 0
         var leafSkipped = 0
         var deterministicFallbackCount = 0
         var previousSummaryHint: String? = nil
+        var startChunkIndex = 0
 
-        for chunk in timedChunks {
+        // Resume from durable disk checkpoint ONLY when allowed and structurally valid for this exact input.
+        if allowCheckpointResume, let checkpointStore, let checkpointRecordID,
+           let cp = checkpointStore.load(
+               recordID: checkpointRecordID,
+               expectedRevision: sourceRevision,
+               expectedSignature: chunkSignature,
+               expectedTotalChunks: timedChunks.count,
+               runToken: checkpointRunToken
+           ) {
+            extractions = cp.extractions
+            allFacts = cp.allFacts
+            restoredParticipants = cp.participantSummaries
+            leafProcessed = cp.leafProcessed
+            leafSkipped = cp.leafSkipped
+            sawSafetyFilter = cp.sawSafetyFilter
+            deterministicFallbackCount = cp.deterministicFallbacks
+            previousSummaryHint = cp.previousSummaryHint
+            startChunkIndex = min(cp.nextChunkIndex, timedChunks.count)
+        }
+
+        var completedSteps = startChunkIndex + restoredParticipants.count
+        if timedChunks.count > 1 {
+            totalSteps = max(totalSteps, completedSteps + 1)
+        }
+        await onBaselineReady?(completedSteps, totalSteps)
+        await onProgress(completedSteps, totalSteps)
+
+        func persistCheckpoint(nextChunkIndex: Int, participantsSoFar: [ParticipantSummary]) throws {
             try Task.checkCancellation()
-            currentStep += 1
-            await onProgress(min(currentStep, totalSteps), totalSteps)
+            guard let checkpointStore, let checkpointRecordID, timedChunks.count > 1 else { return }
+            let cp = MeetingReportCheckpoint(
+                schemaVersion: MeetingReportCheckpoint.currentSchemaVersion,
+                recordID: checkpointRecordID,
+                sourceRevision: sourceRevision,
+                languageCode: languageCode,
+                template: template,
+                chunkSignature: chunkSignature,
+                totalChunks: timedChunks.count,
+                nextChunkIndex: nextChunkIndex,
+                extractions: extractions,
+                allFacts: allFacts,
+                participantSummaries: participantsSoFar,
+                leafProcessed: leafProcessed,
+                leafSkipped: leafSkipped,
+                sawSafetyFilter: sawSafetyFilter,
+                deterministicFallbacks: deterministicFallbackCount,
+                previousSummaryHint: previousSummaryHint,
+                updatedAt: Date()
+            )
+            _ = checkpointStore.save(cp, runToken: checkpointRunToken)
+        }
+
+        for chunkIdx in startChunkIndex..<timedChunks.count {
+            let chunk = timedChunks[chunkIdx]
+            try Task.checkCancellation()
 
             let chunkParticipants = knownSpeakers.isEmpty ? chunk.speakerLabels : knownSpeakers
             let outcome = try await extractChunkResilient(
@@ -1544,9 +1813,19 @@ final class MeetingReportGenerator: Sendable {
             }
             leafProcessed += outcome.processedCount
             leafSkipped += outcome.skippedCount
+
+            // Persist atomic disk checkpoint AFTER chunk extraction completes, then report completed step.
+            try persistCheckpoint(nextChunkIndex: chunkIdx + 1, participantsSoFar: restoredParticipants)
+            if timedChunks.count > 1 {
+                completedSteps = chunkIdx + 1
+                await onProgress(min(completedSteps, max(1, totalSteps - 1)), totalSteps)
+            }
         }
 
         guard !extractions.isEmpty else {
+            if let checkpointStore, let checkpointRecordID {
+                _ = checkpointStore.delete(recordID: checkpointRecordID, runToken: checkpointRunToken)
+            }
             throw sawSafetyFilter ? MeetingReportError.safetyFiltered : MeetingReportError.emptyTranscript
         }
 
@@ -1579,12 +1858,25 @@ final class MeetingReportGenerator: Sendable {
             }
         }()
 
-        var participantSummaries: [ParticipantSummary] = []
-        if effectiveTemplate == .roundtable && !speakerBuckets.isEmpty {
-            for bucket in speakerBuckets.prefix(12) {
+        let targetParticipants = effectiveTemplate == .roundtable ? Array(speakerBuckets.prefix(12)) : []
+        var participantSummaries: [ParticipantSummary] = restoredParticipants
+        if !targetParticipants.isEmpty {
+            let existingByName = Set(participantSummaries.map {
+                $0.name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "fr"))
+            })
+            let remainingSpeakers = targetParticipants.filter {
+                !existingByName.contains($0.name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "fr")))
+            }.count
+            if timedChunks.count > 1 {
+                totalSteps = max(totalSteps, completedSteps + remainingSpeakers + extraReductionSteps + 1)
+            }
+
+            for bucket in targetParticipants {
+                let bucketKey = bucket.name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "fr"))
+                if existingByName.contains(bucketKey) {
+                    continue
+                }
                 try Task.checkCancellation()
-                currentStep = min(currentStep + 1, max(1, totalSteps - 1))
-                await onProgress(currentStep, totalSteps)
                 let summary = try await withRateLimitRetry {
                     try await self.backend.synthesizeParticipant(
                         name: bucket.name,
@@ -1593,7 +1885,13 @@ final class MeetingReportGenerator: Sendable {
                         languageCode: languageCode
                     )
                 }
+                try Task.checkCancellation()
                 participantSummaries.append(summary)
+                try persistCheckpoint(nextChunkIndex: timedChunks.count, participantsSoFar: participantSummaries)
+                if timedChunks.count > 1 {
+                    completedSteps += 1
+                    await onProgress(min(completedSteps, max(1, totalSteps - 1)), totalSteps)
+                }
             }
         }
 
@@ -1607,16 +1905,13 @@ final class MeetingReportGenerator: Sendable {
             title: title,
             chunkResults: extractions,
             languageCode: languageCode,
+            fanIn: effectiveFanIn,
             targetDigestBudget: targetDigestBudget,
-            currentStep: &currentStep,
-            totalSteps: totalSteps,
+            currentStep: &completedSteps,
+            totalSteps: &totalSteps,
             deterministicFallbacks: &deterministicFallbackCount,
             onProgress: onProgress
         )
-
-        if timedChunks.count > 1 {
-            await onProgress(totalSteps, totalSteps)
-        }
 
         let isLongMeeting = audioDurationSeconds >= 2700 || timedChunks.count >= 12
         var finalReport: MeetingReport
@@ -1631,7 +1926,7 @@ final class MeetingReportGenerator: Sendable {
                     longMeeting: isLongMeeting
                 )
             }
-        } catch MeetingReportError.safetyFiltered, MeetingReportError.contextExceeded {
+        } catch MeetingReportError.safetyFiltered, MeetingReportError.contextExceeded, MeetingReportError.timedOut {
             deterministicFallbackCount += 1
             finalReport = Self.mergeDeterministically(reduced, participantSummaries: participantSummaries, maxKeyPoints: isLongMeeting ? 12 : 8)
         }
@@ -1661,6 +1956,8 @@ final class MeetingReportGenerator: Sendable {
             deterministicFallbacks: deterministicFallbackCount
         )
 
+        // Note: Caller (`MeetingController`) deletes the checkpoint ONLY AFTER HistoryStore persists `finalReport`!
+        await onProgress(totalSteps, totalSteps)
         return MeetingReportGenerationResult(report: finalReport, coverage: coverage)
     }
 
@@ -1741,34 +2038,36 @@ final class MeetingReportGenerator: Sendable {
         title: String?,
         chunkResults: [ChunkExtractionResult],
         languageCode: String,
+        fanIn: Int,
         targetDigestBudget: Int,
         currentStep: inout Int,
-        totalSteps: Int,
+        totalSteps: inout Int,
         deterministicFallbacks: inout Int,
         onProgress: @escaping @Sendable (Int, Int) async -> Void
     ) async throws -> [ChunkExtractionResult] {
         var current = chunkResults
         var round = 0
 
-        while (current.count > maxReductionFanIn || Self.estimatedDigestCharacters(for: current) > targetDigestBudget)
+        while (current.count > fanIn || Self.estimatedDigestCharacters(for: current) > targetDigestBudget)
             && current.count > 1
             && round < 6 {
             round += 1
             let batches = Self.partitionForReduction(
                 current,
-                maxFanIn: maxReductionFanIn,
+                maxFanIn: fanIn,
                 maxDigestChars: targetDigestBudget
             )
             guard batches.count < current.count else { break }
+            totalSteps = max(totalSteps, currentStep + batches.count + 1)
 
             var nextLevel: [ChunkExtractionResult] = []
             for batch in batches {
                 try Task.checkCancellation()
-                currentStep = min(currentStep + 1, max(1, totalSteps - 1))
-                await onProgress(currentStep, totalSteps)
 
                 if batch.count == 1, let only = batch.first {
                     nextLevel.append(only)
+                    currentStep += 1
+                    await onProgress(min(currentStep, max(1, totalSteps - 1)), totalSteps)
                     continue
                 }
                 let batchReport: MeetingReport
@@ -1783,7 +2082,7 @@ final class MeetingReportGenerator: Sendable {
                             longMeeting: false
                         )
                     }
-                } catch MeetingReportError.safetyFiltered, MeetingReportError.contextExceeded {
+                } catch MeetingReportError.safetyFiltered, MeetingReportError.contextExceeded, MeetingReportError.timedOut {
                     deterministicFallbacks += 1
                     batchReport = Self.mergeDeterministically(batch, participantSummaries: [], maxKeyPoints: 5)
                 }
@@ -1797,6 +2096,8 @@ final class MeetingReportGenerator: Sendable {
                     facts: [],
                     activeSpeakers: mergedSpeakers
                 ))
+                currentStep += 1
+                await onProgress(min(currentStep, max(1, totalSteps - 1)), totalSteps)
             }
             current = nextLevel
         }
@@ -1895,7 +2196,7 @@ final class MeetingReportGenerator: Sendable {
                 )
             }
             return ([res], 1, 0)
-        } catch MeetingReportError.contextExceeded {
+        } catch MeetingReportError.contextExceeded, MeetingReportError.timedOut {
             guard depth < 2, text.count >= 600 else { return ([], 0, 1) }
             let subChunks = Self.splitIntoChunks(text, maxCharacters: max(400, text.count / 2))
             guard subChunks.count > 1 else { return ([], 0, 1) }

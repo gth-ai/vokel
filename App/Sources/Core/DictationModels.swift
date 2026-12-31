@@ -612,7 +612,7 @@ final class HistoryStore {
     private(set) var records: [DictationRecord] = []
     private(set) var lastQuarantinedBackupURL: URL?
     private(set) var lastPersistenceError: String?
-    private var persistBlockedDueToReadFailure = false
+    private(set) var persistBlockedDueToReadFailure = false
     private let fileURL: URL
     private let recordingsDirectory: URL
     private let maxDictationCount = 200
@@ -679,7 +679,7 @@ final class HistoryStore {
         guard !persistBlockedDueToReadFailure else { return false }
         do {
             let data = try JSONEncoder().encode(records)
-            try data.write(to: fileURL, options: .atomic)
+            try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             lastPersistenceError = nil
             return true
         } catch {
@@ -689,12 +689,17 @@ final class HistoryStore {
     }
 
     /// Reconciles any meeting left stuck in `.generating` after an unexpected app termination.
-    func reconcileOrphanedGeneratingReports() {
+    func reconcileOrphanedGeneratingReports(
+        hasResumableCheckpoint: ((DictationRecord) -> Bool)? = nil
+    ) {
         var changed = false
         for idx in records.indices {
             if records[idx].reportStatus == .generating {
                 if records[idx].meetingReport != nil {
                     records[idx].reportStatus = (records[idx].reportCoverage?.isPartial == true) ? .partial : .ready
+                    records[idx].reportError = nil
+                } else if hasResumableCheckpoint?(records[idx]) == true {
+                    records[idx].reportStatus = MeetingReportStatus.none
                     records[idx].reportError = nil
                 } else {
                     records[idx].reportStatus = .failed

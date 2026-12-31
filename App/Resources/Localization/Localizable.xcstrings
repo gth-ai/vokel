@@ -3047,6 +3047,47 @@
         }
       }
     },
+    "diarization.bg.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audioanalyse: %@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audio analysis: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Análisis de audio: %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Analyse audio : %@"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Analisi audio: %@"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Análise de áudio: %@"
+          }
+        }
+      }
+    },
     "diarization.detected_voices": {
       "extractionState": "manual",
       "localizations": {
@@ -6532,6 +6573,46 @@
         }
       }
     },
+    "error.meeting.inference_stalled": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Intelligence reagiert voruebergehend nicht. Dein Fortschritt ist gespeichert; tippe in einigen Augenblicken auf Fortsetzen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Intelligence is temporarily unresponsive. Your progress is saved; tap Resume in a moment."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Intelligence no responde temporalmente. Tu progreso esta guardado; pulsa Reanudar en un momento."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Intelligence ne répond plus temporairement. Votre progression est sauvegardée ; touchez Reprendre dans un instant."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Intelligence non risponde temporaneamente. I tuoi progressi sono salvati; tocca Riprendi tra un istante."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A Apple Intelligence esta temporariamente sem resposta. Seu progresso foi salvo; toque em Retomar em instantes."
+          }
+        }
+      }
+    },
     "error.meeting.interrupted_generation": {
       "extractionState": "manual",
       "localizations": {
@@ -6651,6 +6732,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "A Apple Intelligence recusou resumir este trecho devido ao filtro de segurança integrado. A transcrição completa e o áudio continuam salvos."
+          }
+        }
+      }
+    },
+    "error.meeting.timed_out": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Intelligence hat zu lange gebraucht. Der gespeicherte Fortschritt bleibt erhalten; tippe auf Fortsetzen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Intelligence took too long on a block. Saved progress was preserved; tap Resume to continue."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Intelligence tardo demasiado en un bloque. El progreso guardado se conservo; pulsa Reanudar para continuar."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Intelligence a mis trop de temps sur un bloc. La progression enregistrée est conservée ; touchez Reprendre pour continuer."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Intelligence ha impiegato troppo tempo su un blocco. I progressi salvati sono stati mantenuti; tocca Riprendi per continuare."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A Apple Intelligence demorou demais em um bloco. O progresso salvo foi preservado; toque em Retomar para continuar."
           }
         }
       }
@@ -12227,6 +12348,170 @@
         }
       }
     },
+    "report.bg.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protokoll: %@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Minutes: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Acta: %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compte rendu : %@"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verbale: %@"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ata: %@"
+          }
+        }
+      }
+    },
+    "report.checkpoint.restart": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neu starten"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start Over"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reiniciar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recommencer"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ricomincia"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recomeçar"
+          }
+        }
+      }
+    },
+    "report.checkpoint.resume": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fortsetzen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resume"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reanudar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reprendre"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Riprendi"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retomar"
+          }
+        }
+      }
+    },
+    "report.checkpoint.saved": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fortschritt gespeichert: %lld / %lld Blöcke"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Progress saved: %lld / %lld blocks"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Progreso guardado: %lld / %lld bloques"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Progression sauvegardée : %lld / %lld blocs"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avanzamento salvato: %lld / %lld blocchi"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Progresso salvo: %lld / %lld blocos"
+          }
+        }
+      }
+    },
     "report.empty.actions": {
       "extractionState": "stale",
       "localizations": {
@@ -12473,6 +12758,47 @@
         }
       }
     },
+    "report.generating.background_note": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "100 % lokal auf dem Gerät, Block für Block gespeichert. Du kannst den Bildschirm sperren oder die App wechseln: Der Fortschritt läuft weiter und setzt bei Pause automatisch fort."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "100% on-device processing, saved block by block. You can lock your screen or switch apps: progress continues in the background and resumes automatically if paused by iOS."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Procesamiento 100 % local, guardado bloque a bloque. Puedes bloquear la pantalla o cambiar de app: el progreso continúa en segundo plano y se reanuda automáticamente si iOS lo pausa."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Traitement 100 % sur l’appareil, sauvegardé bloc par bloc. Vous pouvez verrouiller l’écran ou changer d’app : la progression continue et reprend automatiquement si iOS la met en pause."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elaborazione 100 % sul dispositivo, salvata blocco per blocco. Puoi bloccare lo schermo o cambiare app: l’avanzamento continua in background e riprende in automatico se iOS lo mette in pausa."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Processamento 100 % no dispositivo, salvo bloco a bloco. Você pode bloquear a tela ou trocar de app: o progresso continua em segundo plano e retoma automaticamente se o iOS pausar."
+          }
+        }
+      }
+    },
     "report.generating.chunk": {
       "extractionState": "stale",
       "localizations": {
@@ -12510,6 +12836,47 @@
           "stringUnit": {
             "state": "translated",
             "value": "Analisando bloco %lld de %lld neste dispositivo…"
+          }
+        }
+      }
+    },
+    "report.generating.eta": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "~%@ übrig"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "~%@ left"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "~%@ rest."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "~%@ rest."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "~%@ rim."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "~%@ rest."
           }
         }
       }

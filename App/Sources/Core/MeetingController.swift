@@ -34,6 +34,7 @@ final class MeetingController {
     private let engine = TinyASREngine.shared
     private let recorder = AudioRecorder()
     private let reportGenerator = MeetingReportGenerator()
+    let checkpointStore = MeetingReportCheckpointStore()
     private let cues = SoundCues()
     private let defaults = UserDefaults.standard
 
@@ -73,15 +74,19 @@ final class MeetingController {
 
     // Decoupled report generation, post-meeting audio encoding, diarization, and refined re-ASR progress per recordID
     private(set) var reportProgress: [UUID: (current: Int, total: Int)] = [:]
+    private(set) var reportStartDates: [UUID: Date] = [:]
+    private(set) var reportResumedBaseline: [UUID: Int] = [:]
+    private(set) var reportCheckpoints: [UUID: MeetingReportCheckpointSummary] = [:]
+    private(set) var reportPausedByBackgroundIDs: Set<UUID> = []
+    private var reportCancelledIDs: Set<UUID> = []
+    private var reportAutoResumeAttempts: [UUID: Int] = [:]
     private(set) var encodingAudioRecordIDs: Set<UUID> = []
     private(set) var audioProcessingProgress: [UUID: (stage: MeetingAudioProcessStage, progress: Double)] = [:]
     private(set) var audioProcessingError: [UUID: String] = [:]
     private var reportTasks: [UUID: Task<Void, Never>] = [:]
     private var reportTaskTokens: [UUID: UUID] = [:]
-    private var reportBackgroundTasks: [UUID: UIBackgroundTaskIdentifier] = [:]
     private var audioProcessingTasks: [UUID: Task<Void, Never>] = [:]
     private var audioProcessingTokens: [UUID: UUID] = [:]
-    private var audioBackgroundTasks: [UUID: UIBackgroundTaskIdentifier] = [:]
     private var sessionParticipants: [String] = []
     private var sessionVocabulary: [String] = []
     private var sessionReportTemplate: MeetingReportTemplate = .auto
@@ -195,6 +200,64 @@ final class MeetingController {
         if phase == .recording {
             elapsedSeconds = currentElapsedTime()
         }
+        attemptPendingBackgroundResumes()
+    }
+
+    private func attemptPendingBackgroundResumes() {
+        let candidates = Array(reportPausedByBackgroundIDs)
+        for recordID in candidates {
+            guard reportTasks[recordID] == nil,
+                  audioProcessingProgress[recordID] == nil else {
+                // Keep queued until current cleanup finishes instead of dropping the ID.
+                continue
+            }
+            guard let record = DictationController.shared.history.record(for: recordID) else {
+                reportPausedByBackgroundIDs.remove(recordID)
+                reportAutoResumeAttempts.removeValue(forKey: recordID)
+                continue
+            }
+            let attempts = reportAutoResumeAttempts[recordID] ?? 0
+            // Cap automatic foreground resume to 1 retry per pause cycle so user-triggered stops are respected.
+            guard attempts < 1,
+                  checkpointStore.peekSummary(recordID: recordID, expectedRevision: record.effectiveSourceRevision) != nil else {
+                reportPausedByBackgroundIDs.remove(recordID)
+                continue
+            }
+            reportPausedByBackgroundIDs.remove(recordID)
+            reportAutoResumeAttempts[recordID] = attempts + 1
+            startReportGeneration(for: recordID, resetCheckpoint: false, isAutoResume: true)
+        }
+    }
+
+    func refreshCheckpoint(for recordID: UUID) {
+        guard let rec = DictationController.shared.history.record(for: recordID) else {
+            reportCheckpoints.removeValue(forKey: recordID)
+            return
+        }
+        if let summary = checkpointStore.peekSummary(recordID: recordID, expectedRevision: rec.effectiveSourceRevision) {
+            reportCheckpoints[recordID] = summary
+        } else {
+            reportCheckpoints.removeValue(forKey: recordID)
+        }
+    }
+
+    func clearCheckpoint(for recordID: UUID) {
+        _ = checkpointStore.invalidateAndDelete(recordID: recordID)
+        reportCheckpoints.removeValue(forKey: recordID)
+        reportPausedByBackgroundIDs.remove(recordID)
+        reportAutoResumeAttempts.removeValue(forKey: recordID)
+    }
+
+    func purgeOrphanedCheckpoints() {
+        let history = DictationController.shared.history
+        // Never purge checkpoints when history.json failed to load or was quarantined.
+        guard !history.persistBlockedDueToReadFailure,
+              history.lastPersistenceError == nil,
+              history.lastQuarantinedBackupURL == nil else {
+            return
+        }
+        let validIDs = Set(history.records.map(\.id))
+        checkpointStore.purgeOrphans(keeping: validIDs)
     }
 
     // MARK: - Crash Recovery on App Launch
@@ -947,31 +1010,41 @@ final class MeetingController {
         }
     }
 
-    // MARK: - Decoupled Hierarchical Meeting Report Generation
+    // MARK: - Decoupled Hierarchical Meeting Report Generation (iOS 26 BGContinuedProcessingTask + Disk Checkpoints)
 
-    func startReportGeneration(for recordID: UUID) {
+    func startReportGeneration(for recordID: UUID, resetCheckpoint: Bool = false, isAutoResume: Bool = false) {
         guard audioProcessingProgress[recordID] == nil else { return }
         let history = DictationController.shared.history
         guard let record = history.record(for: recordID) else { return }
 
         reportTasks[recordID]?.cancel()
-        let runToken = UUID()
+        if resetCheckpoint {
+            clearCheckpoint(for: recordID)
+        } else {
+            refreshCheckpoint(for: recordID)
+        }
+        reportCancelledIDs.remove(recordID)
+        reportPausedByBackgroundIDs.remove(recordID)
+        if !isAutoResume {
+            reportAutoResumeAttempts.removeValue(forKey: recordID)
+        }
+
+        let runToken = checkpointStore.claimRun(for: recordID)
         reportTaskTokens[recordID] = runToken
         let expectedRevision = record.effectiveSourceRevision
 
         history.updateMeetingReport(id: recordID, report: nil, status: .generating, error: nil)
-        reportProgress[recordID] = (0, 1)
-
-        endReportBackgroundTask(for: recordID)
-        let bgID = UIApplication.shared.beginBackgroundTask(withName: "Vokel.MeetingReport.\(recordID.uuidString)") { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.endReportBackgroundTask(for: recordID)
-            }
-        }
-        reportBackgroundTasks[recordID] = bgID
+        let resumedStart = resetCheckpoint ? 0 : (reportCheckpoints[recordID]?.completedChunks ?? 0)
+        let initialTotal = max(1, reportCheckpoints[recordID]?.totalChunks ?? 1)
+        reportProgress[recordID] = (resumedStart, initialTotal)
+        reportStartDates[recordID] = Date()
+        reportResumedBaseline[recordID] = resumedStart
 
         let generator = reportGenerator
+        let cpStore = checkpointStore
+        let allowResume = !resetCheckpoint
         let title = record.title
+        let displayTitle = record.displayTitle
         let text = record.text
         let recordSegments = record.segments
         let markers = record.markers ?? []
@@ -980,16 +1053,73 @@ final class MeetingController {
         let audioDuration = record.audioDurationSeconds
         let lang = record.languageCode
 
+        let bgTitle = L10n.tr("report.bg.title", displayTitle)
+        let bgInitialSubtitle = L10n.tr("report.generating.single")
+
+        let onBaselineReady: @MainActor @Sendable (Int, Int) -> Void = { [weak self] baseline, total in
+            guard self?.reportTaskTokens[recordID] == runToken else { return }
+            self?.reportResumedBaseline[recordID] = baseline
+            self?.reportStartDates[recordID] = Date()
+            self?.reportProgress[recordID] = (baseline, max(1, total))
+        }
+        let onReportStep: @Sendable (Int, Int) async -> Void = { [weak self] current, total in
+            await self?.setReportProgress(current, total, for: recordID, token: runToken)
+        }
+        let persistFinalReport: @MainActor @Sendable (MeetingReportGenerationResult) throws -> Void = { [weak self] result in
+            guard !Task.isCancelled,
+                  self?.reportCancelledIDs.contains(recordID) != true,
+                  self?.reportTaskTokens[recordID] == runToken else {
+                throw CancellationError()
+            }
+            let finalStatus: MeetingReportStatus = result.coverage.isPartial ? .partial : .ready
+            let saved = DictationController.shared.history.updateMeetingReport(
+                id: recordID,
+                report: result.report,
+                status: finalStatus,
+                error: nil,
+                coverage: result.coverage,
+                expectedSourceRevision: expectedRevision
+            )
+            guard saved else {
+                DictationController.shared.history.reconcileStaleGeneratingStatus(id: recordID)
+                throw NSError(
+                    domain: "ca.gth.vokel.history",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: DictationController.shared.history.lastPersistenceError ?? L10n.tr("transfer.error.unreadable_file")]
+                )
+            }
+            _ = self?.checkpointStore.delete(recordID: recordID, runToken: runToken)
+            self?.reportCheckpoints.removeValue(forKey: recordID)
+            self?.reportPausedByBackgroundIDs.remove(recordID)
+            self?.reportAutoResumeAttempts.removeValue(forKey: recordID)
+        }
+
+        let initialCheckpointChunks = resumedStart
         reportTasks[recordID] = Task { [weak self] in
+            var shouldResumeIfActive = false
             defer {
                 if self?.reportTaskTokens[recordID] == runToken {
+                    // Only reset auto-resume budget when durable disk checkpoint actually advanced.
+                    let persistedChunks = cpStore.peekSummary(recordID: recordID, expectedRevision: expectedRevision)?.completedChunks ?? 0
+                    if persistedChunks > initialCheckpointChunks {
+                        self?.reportAutoResumeAttempts.removeValue(forKey: recordID)
+                    }
                     self?.reportTaskTokens.removeValue(forKey: recordID)
                     self?.reportProgress.removeValue(forKey: recordID)
+                    self?.reportStartDates.removeValue(forKey: recordID)
+                    self?.reportResumedBaseline.removeValue(forKey: recordID)
                     self?.reportTasks.removeValue(forKey: recordID)
-                    self?.endReportBackgroundTask(for: recordID)
+                    self?.refreshCheckpoint(for: recordID)
+                    if shouldResumeIfActive && UIApplication.shared.applicationState == .active {
+                        self?.attemptPendingBackgroundResumes()
+                    }
                 }
             }
-            do {
+
+            let outcome = await MeetingContinuedTaskRunner.run(
+                title: bgTitle,
+                initialSubtitle: bgInitialSubtitle
+            ) { progressHandle -> Bool in
                 let result = try await generator.generateWithCoverage(
                     title: title,
                     transcript: text,
@@ -998,27 +1128,32 @@ final class MeetingController {
                     participants: participants,
                     template: template,
                     audioDurationSeconds: audioDuration,
-                    languageCode: lang
-                ) { [weak self] current, total in
-                    await self?.setReportProgress(current, total, for: recordID, token: runToken)
+                    languageCode: lang,
+                    checkpointStore: cpStore,
+                    checkpointRecordID: recordID,
+                    checkpointRunToken: runToken,
+                    allowCheckpointResume: allowResume,
+                    sourceRevision: expectedRevision,
+                    onBaselineReady: onBaselineReady
+                ) { current, total in
+                    let subtitle = total > 1
+                        ? L10n.tr("report.generating.chunk", current, total)
+                        : L10n.tr("report.generating.single")
+                    progressHandle.report(completed: current, total: total, subtitle: subtitle)
+                    await onReportStep(current, total)
                 }
-                guard !Task.isCancelled, self?.reportTaskTokens[recordID] == runToken else { return }
-                let finalStatus: MeetingReportStatus = result.coverage.isPartial ? .partial : .ready
-                let saved = DictationController.shared.history.updateMeetingReport(
-                    id: recordID,
-                    report: result.report,
-                    status: finalStatus,
-                    error: nil,
-                    coverage: result.coverage,
-                    expectedSourceRevision: expectedRevision
-                )
-                if saved {
-                    self?.cues.notifySuccess(hapticsEnabled: DictationController.shared.hapticsEnabled)
-                } else {
-                    DictationController.shared.history.reconcileStaleGeneratingStatus(id: recordID)
-                }
-            } catch is CancellationError {
-                guard self?.reportTaskTokens[recordID] == runToken else { return }
+                try Task.checkCancellation()
+                // Persist inside the BGContinuedProcessingTask before marking task complete or clearing checkpoint.
+                try await persistFinalReport(result)
+                return true
+            }
+
+            guard self?.reportTaskTokens[recordID] == runToken else { return }
+            let explicitlyCancelled = self?.reportCancelledIDs.contains(recordID) == true || outcome.wasCancelled
+
+            if outcome.value == true && !explicitlyCancelled {
+                self?.cues.notifySuccess(hapticsEnabled: DictationController.shared.hapticsEnabled)
+            } else if explicitlyCancelled {
                 let existing = DictationController.shared.history.record(for: recordID)
                 let fallbackStatus: MeetingReportStatus = {
                     guard existing?.meetingReport != nil else { return .none }
@@ -1034,23 +1169,40 @@ final class MeetingController {
                 if !updated {
                     DictationController.shared.history.reconcileStaleGeneratingStatus(id: recordID)
                 }
-            } catch {
-                guard self?.reportTaskTokens[recordID] == runToken else { return }
-                let updated = DictationController.shared.history.updateMeetingReport(
-                    id: recordID,
-                    report: nil,
-                    status: .failed,
-                    error: error.localizedDescription,
-                    expectedSourceRevision: expectedRevision
-                )
-                if !updated {
+            } else if outcome.wasExpiredBySystem {
+                // System paused background execution after saving the latest block checkpoint:
+                // queue clean resume instead of surfacing a hard error!
+                self?.reportPausedByBackgroundIDs.insert(recordID)
+                DictationController.shared.history.reconcileStaleGeneratingStatus(id: recordID)
+                shouldResumeIfActive = true
+            } else if let error = outcome.error {
+                // Background Apple Intelligence rate-limiting with a valid checkpoint behaves as a resumable pause!
+                if let reportErr = error as? MeetingReportError,
+                   reportErr == .rateLimited,
+                   cpStore.peekSummary(recordID: recordID, expectedRevision: expectedRevision) != nil {
+                    self?.reportPausedByBackgroundIDs.insert(recordID)
                     DictationController.shared.history.reconcileStaleGeneratingStatus(id: recordID)
+                    shouldResumeIfActive = UIApplication.shared.applicationState == .active
+                } else {
+                    let updated = DictationController.shared.history.updateMeetingReport(
+                        id: recordID,
+                        report: nil,
+                        status: .failed,
+                        error: error.localizedDescription,
+                        expectedSourceRevision: expectedRevision
+                    )
+                    if !updated {
+                        DictationController.shared.history.reconcileStaleGeneratingStatus(id: recordID)
+                    }
                 }
             }
         }
     }
 
     func cancelReportGeneration(for recordID: UUID) {
+        reportCancelledIDs.insert(recordID)
+        reportPausedByBackgroundIDs.remove(recordID)
+        reportAutoResumeAttempts.removeValue(forKey: recordID)
         reportTasks[recordID]?.cancel()
     }
 
@@ -1064,26 +1216,8 @@ final class MeetingController {
         audioProcessingTasks[recordID]?.cancel()
     }
 
-    private func beginAudioBackgroundTask(for recordID: UUID, token: UUID) {
-        endAudioBackgroundTask(for: recordID)
-        let bgID = UIApplication.shared.beginBackgroundTask(withName: "Vokel.AudioProcessing.\(recordID.uuidString)") { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.audioProcessingTokens[recordID] == token else { return }
-                self.audioProcessingTasks[recordID]?.cancel()
-                self.audioProcessingError[recordID] = L10n.tr("diarization.error.background_expired")
-                self.endAudioBackgroundTask(for: recordID)
-            }
-        }
-        audioBackgroundTasks[recordID] = bgID
-    }
-
-    private func endAudioBackgroundTask(for recordID: UUID) {
-        guard let id = audioBackgroundTasks.removeValue(forKey: recordID), id != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(id)
-    }
-
     /// Runs 100% local CoreML neural speaker diarization (PyAnnote 3.0 + WeSpeaker INT8) on the saved `.m4a`
-    /// and aligns detected speakers onto the record's timed segments off `MainActor`.
+    /// inside an iOS 26 `BGContinuedProcessingTask` and aligns detected speakers off `MainActor`.
     func runLocalDiarization(for recordID: UUID) {
         let dictation = DictationController.shared
         guard !isActive && !isStartingMeeting && dictation.phase == .idle
@@ -1107,13 +1241,38 @@ final class MeetingController {
         audioProcessingTokens[recordID] = token
         audioProcessingError.removeValue(forKey: recordID)
         audioProcessingProgress[recordID] = (.diarizing, 0.0)
-        beginAudioBackgroundTask(for: recordID, token: token)
 
-        // Only pass expectedSpeakerCount when >= 2 participants are declared (naming 1 voice must never crush 3 speakers!).
         let declaredCount = record.participants?.count ?? 0
         let expectedSpeakers: Int? = declaredCount >= 2 ? declaredCount : nil
         let existingProfiles = record.speakerProfiles ?? []
         let existingSegments = record.segments ?? []
+        let bgTitle = L10n.tr("diarization.bg.title", record.displayTitle)
+
+        let updateAudioProgress: @Sendable (MeetingAudioProcessStage, Double) -> Void = { [weak self] stage, progress in
+            Task { @MainActor [weak self] in
+                guard self?.audioProcessingTokens[recordID] == token else { return }
+                self?.audioProcessingProgress[recordID] = (stage, progress)
+            }
+        }
+
+        let persistStandaloneDiarization: @MainActor @Sendable ([MeetingSpeakerProfile], [MeetingSegment]?) throws -> Void = { [weak self] mergedProfiles, alignedSegments in
+            guard !Task.isCancelled, self?.audioProcessingTokens[recordID] == token else {
+                throw CancellationError()
+            }
+            let saved = DictationController.shared.history.updateDiarization(
+                id: recordID,
+                speakerProfiles: mergedProfiles,
+                segments: alignedSegments
+            )
+            guard saved else {
+                throw NSError(
+                    domain: "ca.gth.vokel.history",
+                    code: 2,
+                    userInfo: [NSLocalizedDescriptionKey: DictationController.shared.history.lastPersistenceError ?? L10n.tr("transfer.error.unreadable_file")]
+                )
+            }
+            self?.clearCheckpoint(for: recordID)
+        }
 
         audioProcessingTasks[recordID] = Task { [weak self] in
             defer {
@@ -1121,29 +1280,34 @@ final class MeetingController {
                     self?.audioProcessingTokens.removeValue(forKey: recordID)
                     self?.audioProcessingTasks.removeValue(forKey: recordID)
                     self?.audioProcessingProgress.removeValue(forKey: recordID)
-                    self?.endAudioBackgroundTask(for: recordID)
+                    if UIApplication.shared.applicationState == .active {
+                        self?.attemptPendingBackgroundResumes()
+                    }
                 }
             }
-            do {
+            let outcome = await MeetingContinuedTaskRunner.run(
+                title: bgTitle,
+                initialSubtitle: L10n.tr("diarization.progress.diarizing", 0)
+            ) { progressHandle -> Bool in
                 let result = try await LocalSpeakerDiarizer.shared.diarize(
                     audioURL: audioURL,
                     expectedSpeakerCount: expectedSpeakers
-                ) { [weak controller = self] progress in
-                    Task { @MainActor in
-                        guard controller?.audioProcessingTokens[recordID] == token else { return }
-                        controller?.audioProcessingProgress[recordID] = (.diarizing, progress)
-                    }
+                ) { progress in
+                    let pct = Int((progress * 100).rounded())
+                    progressHandle.report(completed: pct, total: 100, subtitle: L10n.tr("diarization.progress.diarizing", pct))
+                    updateAudioProgress(.diarizing, progress)
                 }
                 try Task.checkCancellation()
 
-                // Perform temporal speaker matching & two-pointer segment alignment OFF MainActor.
-                let (mergedProfiles, alignedSegments): ([MeetingSpeakerProfile], [MeetingSegment]?) = await Task.detached(priority: .userInitiated) {
+                let alignTask = Task.detached(priority: .userInitiated) {
+                    try Task.checkCancellation()
                     let matched = LocalSpeakerDiarizer.matchPreservedSpeakerNames(
                         previousProfiles: existingProfiles,
                         previousSegments: existingSegments,
                         newProfiles: result.profiles,
                         newTurns: result.turns
                     )
+                    try Task.checkCancellation()
                     let speechSegments = existingSegments.filter(\.isSpeech)
                     let aligned: [MeetingSegment]? = speechSegments.count >= 2
                         ? LocalSpeakerDiarizer.assignSpeakers(
@@ -1153,35 +1317,32 @@ final class MeetingController {
                         )
                         : nil
                     return (matched, aligned)
-                }.value
-
-                try Task.checkCancellation()
-                guard self?.audioProcessingTokens[recordID] == token else { return }
-
-                let saved = DictationController.shared.history.updateDiarization(
-                    id: recordID,
-                    speakerProfiles: mergedProfiles,
-                    segments: alignedSegments
-                )
-                guard saved else {
-                    self?.audioProcessingError[recordID] = DictationController.shared.history.lastPersistenceError
-                        ?? L10n.tr("transfer.error.unreadable_file")
-                    return
                 }
+                let (mergedProfiles, alignedSegments) = try await withTaskCancellationHandler {
+                    try await alignTask.value
+                } onCancel: {
+                    alignTask.cancel()
+                }
+                try Task.checkCancellation()
+                // Persist inside the BGContinuedProcessingTask so iOS suspension never drops completed diarization.
+                try await persistStandaloneDiarization(mergedProfiles, alignedSegments)
+                return true
+            }
+
+            guard !Task.isCancelled, self?.audioProcessingTokens[recordID] == token else { return }
+            if outcome.value == true {
                 self?.cues.notifySuccess(hapticsEnabled: DictationController.shared.hapticsEnabled)
-            } catch is CancellationError {
-                return
-            } catch {
-                guard self?.audioProcessingTokens[recordID] == token else { return }
+            } else if outcome.wasExpiredBySystem {
+                self?.audioProcessingError[recordID] = L10n.tr("diarization.error.background_expired")
+            } else if let error = outcome.error {
                 self?.audioProcessingError[recordID] = error.localizedDescription
             }
         }
     }
 
     /// Re-transcribes the saved `.m4a` locally with TinyASR full-context beam decoding using the meeting's
-    /// participants + custom vocabulary hints, persists the refined transcript FIRST (rejecting empty output
-    /// and preserving interruption markers + previous backup), and then runs optional CoreML speaker diarization
-    /// in a separate error boundary so diarization failure never discards a valid transcript.
+    /// participants + custom vocabulary hints inside an iOS 26 `BGContinuedProcessingTask`, persists the refined
+    /// transcript FIRST, and then runs optional CoreML speaker diarization in an isolated error boundary.
     func runRefinedRetranscription(for recordID: UUID, alsoDiarize: Bool = true) {
         let dictation = DictationController.shared
         guard !isActive && !isStartingMeeting && dictation.phase == .idle
@@ -1201,14 +1362,12 @@ final class MeetingController {
             return
         }
 
-        // Reserve resource synchronously BEFORE any suspension point.
         audioProcessingTasks[recordID]?.cancel()
         reportTasks[recordID]?.cancel()
         let token = UUID()
         audioProcessingTokens[recordID] = token
         audioProcessingError.removeValue(forKey: recordID)
         audioProcessingProgress[recordID] = (.retranscribing, 0.0)
-        beginAudioBackgroundTask(for: recordID, token: token)
 
         let existingSegments = record.segments ?? []
         let preservedNonSpeechSegments = existingSegments.filter { !$0.isSpeech }
@@ -1223,7 +1382,6 @@ final class MeetingController {
             langChoice = .auto
         } else if distinctSpeechLangs.count == 1, let singleSegLang = distinctSpeechLangs.first,
                   let parsedSegLang = DictationLanguage(rawValue: singleSegLang) {
-            // Prefer the actual spoken segment language over the UI report language (e.g. English Auto meeting on French iOS).
             langChoice = parsedSegLang
         } else {
             langChoice = DictationLanguage(rawValue: record.languageCode) ?? .auto
@@ -1244,6 +1402,44 @@ final class MeetingController {
         )
         let existingProfiles = record.speakerProfiles ?? []
         let shouldDiarize = alsoDiarize && LocalSpeakerDiarizer.shared.modelsAvailable
+        let bgTitle = L10n.tr("diarization.bg.title", record.displayTitle)
+        let engineRef = engine
+
+        let updateAudioProgress: @Sendable (MeetingAudioProcessStage, Double) -> Void = { [weak self] stage, progress in
+            Task { @MainActor [weak self] in
+                guard self?.audioProcessingTokens[recordID] == token else { return }
+                self?.audioProcessingProgress[recordID] = (stage, progress)
+            }
+        }
+        let persistRefinedStage1: @MainActor @Sendable (String, [MeetingSegment], String, TimeInterval) -> String? = { [weak self] refinedText, mergedSpeechAndSystem, resolvedLanguage, processingSeconds in
+            guard !Task.isCancelled, self?.audioProcessingTokens[recordID] == token else { return nil }
+            let history = DictationController.shared.history
+            guard history.updateRefinedTranscript(
+                id: recordID,
+                text: refinedText,
+                segments: mergedSpeechAndSystem,
+                languageCode: resolvedLanguage,
+                processingSeconds: processingSeconds
+            ) else {
+                return history.lastPersistenceError ?? L10n.tr("transfer.error.unreadable_file")
+            }
+            // Invalidate prior report checkpoint ONLY AFTER refined transcript persistence succeeds.
+            self?.clearCheckpoint(for: recordID)
+            DictationController.shared.syncActiveRecordAfterExternalUpdate(recordID: recordID)
+            return nil
+        }
+        let persistDiarizationStage2: @MainActor @Sendable ([MeetingSpeakerProfile], [MeetingSegment]) -> String? = { [weak self] matchedProfiles, speakerSegments in
+            guard !Task.isCancelled, self?.audioProcessingTokens[recordID] == token else { return nil }
+            let history = DictationController.shared.history
+            if !history.updateDiarization(
+                id: recordID,
+                speakerProfiles: matchedProfiles,
+                segments: speakerSegments
+            ) {
+                return history.lastPersistenceError ?? L10n.tr("transfer.error.unreadable_file")
+            }
+            return nil
+        }
 
         audioProcessingTasks[recordID] = Task { [weak self] in
             defer {
@@ -1251,24 +1447,28 @@ final class MeetingController {
                     self?.audioProcessingTokens.removeValue(forKey: recordID)
                     self?.audioProcessingTasks.removeValue(forKey: recordID)
                     self?.audioProcessingProgress.removeValue(forKey: recordID)
-                    self?.endAudioBackgroundTask(for: recordID)
+                    if UIApplication.shared.applicationState == .active {
+                        self?.attemptPendingBackgroundResumes()
+                    }
                 }
             }
-            do {
-                let asrResult = try await self?.engine.transcribeAudioFile(
+
+            let outcome = await MeetingContinuedTaskRunner.run(
+                title: bgTitle,
+                initialSubtitle: L10n.tr("diarization.progress.retranscribing", 0)
+            ) { progressHandle -> String? in
+                let asrResult = try await engineRef.transcribeAudioFile(
                     at: audioURL,
                     language: langChoice,
                     candidateCodes: candidates,
                     autoFallbackCode: fallbackCode,
                     vocabulary: combinedHints
-                ) { [weak controller = self] progress in
-                    Task { @MainActor in
-                        guard controller?.audioProcessingTokens[recordID] == token else { return }
-                        controller?.audioProcessingProgress[recordID] = (.retranscribing, progress)
-                    }
+                ) { progress in
+                    let pct = Int((progress * 100).rounded())
+                    progressHandle.report(completed: shouldDiarize ? pct / 2 : pct, total: 100, subtitle: L10n.tr("diarization.progress.retranscribing", pct))
+                    updateAudioProgress(.retranscribing, progress)
                 }
                 try Task.checkCancellation()
-                guard let asrResult, self?.audioProcessingTokens[recordID] == token else { return }
 
                 let refinedText = asrResult.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !refinedText.isEmpty else {
@@ -1278,44 +1478,44 @@ final class MeetingController {
                 let mergedSpeechAndSystem = (asrResult.segments + preservedNonSpeechSegments)
                     .sorted { $0.timestamp < $1.timestamp }
 
-                // Stage 1: Persist refined ASR FIRST so diarization errors/cancellations can never lose a good transcript!
-                let history = DictationController.shared.history
-                guard history.updateRefinedTranscript(
-                    id: recordID,
-                    text: refinedText,
-                    segments: mergedSpeechAndSystem,
-                    languageCode: asrResult.resolvedLanguage,
-                    processingSeconds: asrResult.processingSeconds
-                ) else {
-                    self?.audioProcessingError[recordID] = history.lastPersistenceError
-                        ?? L10n.tr("transfer.error.unreadable_file")
-                    return
+                // Stage 1: Persist refined ASR FIRST on MainActor so diarization failure never discards it!
+                if let stage1Error = await persistRefinedStage1(
+                    refinedText,
+                    mergedSpeechAndSystem,
+                    asrResult.resolvedLanguage,
+                    asrResult.processingSeconds
+                ) {
+                    throw NSError(
+                        domain: "ca.gth.vokel.history",
+                        code: 3,
+                        userInfo: [NSLocalizedDescriptionKey: stage1Error]
+                    )
                 }
-                DictationController.shared.syncActiveRecordAfterExternalUpdate(recordID: recordID)
 
                 // Stage 2: Optional on-device CoreML diarization in an isolated error boundary.
                 if shouldDiarize {
-                    self?.audioProcessingProgress[recordID] = (.diarizing, 0.0)
+                    updateAudioProgress(.diarizing, 0.0)
                     let expectedCount: Int? = participants.count >= 2 ? participants.count : nil
                     do {
                         let diarization = try await LocalSpeakerDiarizer.shared.diarize(
                             audioURL: audioURL,
                             expectedSpeakerCount: expectedCount
-                        ) { [weak controller = self] progress in
-                            Task { @MainActor in
-                                guard controller?.audioProcessingTokens[recordID] == token else { return }
-                                controller?.audioProcessingProgress[recordID] = (.diarizing, progress)
-                            }
+                        ) { progress in
+                            let pct = Int((progress * 100).rounded())
+                            progressHandle.report(completed: 50 + pct / 2, total: 100, subtitle: L10n.tr("diarization.progress.diarizing", pct))
+                            updateAudioProgress(.diarizing, progress)
                         }
                         try Task.checkCancellation()
 
-                        let (matchedProfiles, speakerSegments): ([MeetingSpeakerProfile], [MeetingSegment]) = await Task.detached(priority: .userInitiated) {
+                        let alignTask = Task.detached(priority: .userInitiated) {
+                            try Task.checkCancellation()
                             let matched = LocalSpeakerDiarizer.matchPreservedSpeakerNames(
                                 previousProfiles: existingProfiles,
                                 previousSegments: existingSegments,
                                 newProfiles: diarization.profiles,
                                 newTurns: diarization.turns
                             )
+                            try Task.checkCancellation()
                             let alignedSpeech: [MeetingSegment]
                             if !asrResult.timedWords.isEmpty {
                                 alignedSpeech = LocalSpeakerDiarizer.buildSpeakerAlignedSegments(
@@ -1335,35 +1535,33 @@ final class MeetingController {
                             let combined = (alignedSpeech + preservedNonSpeechSegments)
                                 .sorted { $0.timestamp < $1.timestamp }
                             return (matched, combined)
-                        }.value
+                        }
+                        let (matchedProfiles, speakerSegments): ([MeetingSpeakerProfile], [MeetingSegment]) = try await withTaskCancellationHandler {
+                            try await alignTask.value
+                        } onCancel: {
+                            alignTask.cancel()
+                        }
 
                         try Task.checkCancellation()
-                        guard self?.audioProcessingTokens[recordID] == token else { return }
-                        if !history.updateDiarization(
-                            id: recordID,
-                            speakerProfiles: matchedProfiles,
-                            segments: speakerSegments
-                        ) {
-                            self?.audioProcessingError[recordID] = history.lastPersistenceError
-                                ?? L10n.tr("transfer.error.unreadable_file")
-                        }
+                        return await persistDiarizationStage2(matchedProfiles, speakerSegments)
                     } catch is CancellationError {
-                        // Refined transcript was already persisted cleanly; stop quietly on user cancel.
-                        return
+                        throw CancellationError()
                     } catch {
-                        // Keep refined transcript intact and surface only the diarization error.
-                        guard self?.audioProcessingTokens[recordID] == token else { return }
-                        self?.audioProcessingError[recordID] = error.localizedDescription
-                        return
+                        return error.localizedDescription
                     }
                 }
+                return nil
+            }
 
-                self?.cues.notifySuccess(hapticsEnabled: DictationController.shared.hapticsEnabled)
-            } catch is CancellationError {
-                return
-            } catch {
-                guard self?.audioProcessingTokens[recordID] == token else { return }
+            guard !Task.isCancelled, self?.audioProcessingTokens[recordID] == token else { return }
+            if let softWarning = outcome.value ?? nil {
+                self?.audioProcessingError[recordID] = softWarning
+            } else if outcome.wasExpiredBySystem {
+                self?.audioProcessingError[recordID] = L10n.tr("diarization.error.background_expired")
+            } else if let error = outcome.error {
                 self?.audioProcessingError[recordID] = error.localizedDescription
+            } else if !outcome.wasCancelled {
+                self?.cues.notifySuccess(hapticsEnabled: DictationController.shared.hapticsEnabled)
             }
         }
     }
@@ -1398,11 +1596,6 @@ final class MeetingController {
     private func setReportProgress(_ current: Int, _ total: Int, for recordID: UUID, token: UUID) {
         guard reportTaskTokens[recordID] == token else { return }
         reportProgress[recordID] = (current, total)
-    }
-
-    private func endReportBackgroundTask(for recordID: UUID) {
-        guard let id = reportBackgroundTasks.removeValue(forKey: recordID), id != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(id)
     }
 
     private func currentElapsedTime() -> TimeInterval {

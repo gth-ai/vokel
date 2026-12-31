@@ -203,7 +203,10 @@ final class DictationController {
         self.preferBuiltInMic = defaults.object(forKey: "td.preferBuiltInMic") as? Bool ?? true
         self.themeMode = defaults.string(forKey: "td.themeMode").flatMap(AppThemeMode.init(rawValue:)) ?? .dark
 
-        history.reconcileOrphanedGeneratingReports()
+        let checkpointStore = MeetingReportCheckpointStore()
+        history.reconcileOrphanedGeneratingReports { rec in
+            checkpointStore.peekSummary(recordID: rec.id, expectedRevision: rec.effectiveSourceRevision) != nil
+        }
 
         if let latest = history.records.first(where: { $0.kind == .dictation }) {
             self.transcript = latest.text

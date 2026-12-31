@@ -284,7 +284,7 @@ struct RecordDetailView: View {
         ) {
             Button(L10n.tr("detail.regenerate.action")) {
                 activePane = .report
-                meetingController.startReportGeneration(for: record.id)
+                meetingController.startReportGeneration(for: record.id, resetCheckpoint: true)
             }
             Button(L10n.tr("common.cancel"), role: .cancel) {}
         } message: {
@@ -302,6 +302,7 @@ struct RecordDetailView: View {
                 controller.speechReadout.stop()
                 meetingController.cancelReportGeneration(for: record.id)
                 meetingController.cancelAudioProcessing(for: record.id)
+                meetingController.clearCheckpoint(for: record.id)
                 controller.history.delete(id: record.id)
                 KeyboardSessionServer.shared.clearSharedLastText()
                 if controller.activeRecordID == record.id {
@@ -517,51 +518,80 @@ struct RecordDetailView: View {
     @ViewBuilder
     private func reportPane(for record: DictationRecord) -> some View {
         if let progress = meetingController.reportProgress[record.id] {
-            VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
-                HStack(spacing: DesignTokens.Spacing.sm) {
-                    ProgressView()
-                    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-                        Text(L10n.tr("report.generating.title"))
-                            .font(.headline)
-                            .foregroundStyle(DesignTokens.Colors.inkPrimary)
-                        Text(progress.total > 1
-                             ? L10n.tr("report.generating.chunk", progress.current, progress.total)
-                             : L10n.tr("report.generating.single"))
-                            .font(.footnote)
-                            .foregroundStyle(DesignTokens.Colors.inkSecondary)
+            TimelineView(.periodic(from: .now, by: 5)) { context in
+                let etaLabel: String? = {
+                    guard progress.total > 2,
+                          let started = meetingController.reportStartDates[record.id] else { return nil }
+                    let baseline = meetingController.reportResumedBaseline[record.id] ?? 0
+                    // `progress.current` strictly counts completed steps.
+                    let doneThisRun = progress.current - baseline
+                    let remaining = progress.total - progress.current
+                    guard doneThisRun >= 2, remaining > 0 else { return nil }
+                    let elapsed = context.date.timeIntervalSince(started)
+                    guard elapsed > 2 else { return nil }
+                    let estSeconds = (elapsed / Double(doneThisRun)) * Double(remaining)
+                    return L10n.tr("report.generating.eta", DurationFormatter.compact(estSeconds))
+                }()
+
+                VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
+                    HStack(spacing: DesignTokens.Spacing.sm) {
+                        ProgressView()
+                        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+                            Text(L10n.tr("report.generating.title"))
+                                .font(.headline)
+                                .foregroundStyle(DesignTokens.Colors.inkPrimary)
+                            HStack(spacing: DesignTokens.Spacing.sm) {
+                                Text(progress.total > 1
+                                     ? L10n.tr("report.generating.chunk", progress.current, progress.total)
+                                     : L10n.tr("report.generating.single"))
+                                    .font(.footnote)
+                                    .fontDesign(.monospaced)
+                                    .foregroundStyle(DesignTokens.Colors.inkSecondary)
+                                if let etaLabel {
+                                    Text("· \(etaLabel)")
+                                        .font(.footnote)
+                                        .fontDesign(.monospaced)
+                                        .foregroundStyle(DesignTokens.Colors.accentTeal)
+                                }
+                            }
+                        }
+                    }
+
+                    if progress.total > 1 {
+                        ProgressView(value: Double(progress.current), total: Double(progress.total))
+                            .tint(DesignTokens.Colors.accentTeal)
+                    }
+
+                    Text(L10n.tr("report.generating.background_note"))
+                        .font(.footnote)
+                        .foregroundStyle(DesignTokens.Colors.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    AdaptiveRow(spacing: DesignTokens.Spacing.sm) {
+                        Button(L10n.tr("report.generating.view_transcript")) {
+                            activePane = .transcript
+                        }
+                        .buttonStyle(.bordered)
+                        .frame(minHeight: DesignTokens.Target.touch)
+
+                        Button(L10n.tr("common.cancel"), role: .destructive) {
+                            meetingController.cancelReportGeneration(for: record.id)
+                        }
+                        .buttonStyle(.bordered)
+                        .frame(minHeight: DesignTokens.Target.touch)
                     }
                 }
-
-                if progress.total > 1 {
-                    ProgressView(value: Double(progress.current), total: Double(progress.total))
-                        .tint(DesignTokens.Colors.accentTeal)
-                }
-
-                Text(L10n.tr("report.generating.note"))
-                    .font(.footnote)
-                    .foregroundStyle(DesignTokens.Colors.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                AdaptiveRow(spacing: DesignTokens.Spacing.sm) {
-                    Button(L10n.tr("report.generating.view_transcript")) {
-                        activePane = .transcript
-                    }
-                    .buttonStyle(.bordered)
-                    .frame(minHeight: DesignTokens.Target.touch)
-
-                    Button(L10n.tr("common.cancel"), role: .destructive) {
-                        meetingController.cancelReportGeneration(for: record.id)
-                    }
-                    .buttonStyle(.bordered)
-                    .frame(minHeight: DesignTokens.Target.touch)
-                }
+                .padding(DesignTokens.Spacing.lg)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(DesignTokens.Colors.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous).stroke(DesignTokens.Colors.border, lineWidth: 1))
             }
-            .padding(DesignTokens.Spacing.lg)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(DesignTokens.Colors.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous).stroke(DesignTokens.Colors.border, lineWidth: 1))
         } else if let report = record.meetingReport {
             VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
+                if let savedCheckpoint = meetingController.reportCheckpoints[record.id] {
+                    checkpointResumeBanner(checkpoint: savedCheckpoint, record: record)
+                }
+
                 let isPartial = record.reportStatus == .partial || record.reportCoverage?.isPartial == true
                 if isPartial {
                     let partialText: String = {
@@ -784,7 +814,17 @@ struct RecordDetailView: View {
                     markersSectionCard(markers: markers, audioFilename: record.audioFilename)
                 }
             }
+            .onAppear {
+                meetingController.refreshCheckpoint(for: record.id)
+            }
+            .onChange(of: record.id) { _, newID in
+                meetingController.refreshCheckpoint(for: newID)
+            }
+            .onChange(of: record.effectiveSourceRevision) { _, _ in
+                meetingController.refreshCheckpoint(for: record.id)
+            }
         } else {
+            let savedCheckpoint = meetingController.reportCheckpoints[record.id]
             VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
                 if let error = record.reportError {
                     HStack(alignment: .top, spacing: DesignTokens.Spacing.sm) {
@@ -795,7 +835,20 @@ struct RecordDetailView: View {
                             .foregroundStyle(DesignTokens.Colors.inkPrimary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                } else {
+                }
+                if let savedCheckpoint {
+                    VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+                        HStack(spacing: DesignTokens.Spacing.sm) {
+                            Image(systemName: "arrow.clockwise.circle.fill")
+                                .foregroundStyle(DesignTokens.Colors.accentTeal)
+                            Text(L10n.tr("report.checkpoint.saved", savedCheckpoint.completedChunks, savedCheckpoint.totalChunks))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(DesignTokens.Colors.inkPrimary)
+                        }
+                        ProgressView(value: savedCheckpoint.fraction, total: 1.0)
+                            .tint(DesignTokens.Colors.accentTeal)
+                    }
+                } else if record.reportError == nil {
                     Text(L10n.tr("report.empty.none"))
                         .font(.body)
                         .foregroundStyle(DesignTokens.Colors.inkSecondary)
@@ -803,34 +856,118 @@ struct RecordDetailView: View {
 
                 let hasText = !record.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 let isAudioBusy = meetingController.audioProcessingProgress[record.id] != nil
-                AdaptiveRow(spacing: DesignTokens.Spacing.sm) {
-                    Button {
-                        showingPrepareSheet = true
-                    } label: {
-                        Label(L10n.tr("meeting.prepare.short_cta"), systemImage: "person.2.wave.2")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.touch)
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(DesignTokens.Colors.accentTeal)
+                if savedCheckpoint != nil {
+                    AdaptiveRow(spacing: DesignTokens.Spacing.sm) {
+                        Button {
+                            meetingController.startReportGeneration(for: record.id, resetCheckpoint: true)
+                        } label: {
+                            Label(L10n.tr("report.checkpoint.restart"), systemImage: "arrow.counterclockwise")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.touch)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(DesignTokens.Colors.accentTeal)
+                        .disabled(!hasText || isAudioBusy)
 
-                    Button {
-                        meetingController.startReportGeneration(for: record.id)
-                    } label: {
-                        Label(L10n.tr("report.generate_local"), systemImage: "sparkles")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle((hasText && !isAudioBusy) ? DesignTokens.Colors.accentOnSolid : DesignTokens.Colors.inkSecondary)
-                            .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.touch)
+                        Button {
+                            meetingController.startReportGeneration(for: record.id, resetCheckpoint: false)
+                        } label: {
+                            Label(L10n.tr("report.checkpoint.resume"), systemImage: "play.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle((hasText && !isAudioBusy) ? DesignTokens.Colors.accentOnSolid : DesignTokens.Colors.inkSecondary)
+                                .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.touch)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!hasText || isAudioBusy)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!hasText || isAudioBusy)
+                } else {
+                    AdaptiveRow(spacing: DesignTokens.Spacing.sm) {
+                        Button {
+                            showingPrepareSheet = true
+                        } label: {
+                            Label(L10n.tr("meeting.prepare.short_cta"), systemImage: "person.2.wave.2")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.touch)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(DesignTokens.Colors.accentTeal)
+
+                        Button {
+                            meetingController.startReportGeneration(for: record.id)
+                        } label: {
+                            Label(L10n.tr("report.generate_local"), systemImage: "sparkles")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle((hasText && !isAudioBusy) ? DesignTokens.Colors.accentOnSolid : DesignTokens.Colors.inkSecondary)
+                                .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.touch)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!hasText || isAudioBusy)
+                    }
                 }
             }
             .padding(DesignTokens.Spacing.lg)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(DesignTokens.Colors.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous).stroke(DesignTokens.Colors.border, lineWidth: 1))
+            .onAppear {
+                meetingController.refreshCheckpoint(for: record.id)
+            }
+            .onChange(of: record.id) { _, newID in
+                meetingController.refreshCheckpoint(for: newID)
+            }
+            .onChange(of: record.effectiveSourceRevision) { _, _ in
+                meetingController.refreshCheckpoint(for: record.id)
+            }
         }
+    }
+
+    private func checkpointResumeBanner(checkpoint: MeetingReportCheckpointSummary, record: DictationRecord) -> some View {
+        let hasText = !record.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let isAudioBusy = meetingController.audioProcessingProgress[record.id] != nil
+        return VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+            HStack(spacing: DesignTokens.Spacing.sm) {
+                Image(systemName: "arrow.clockwise.circle.fill")
+                    .foregroundStyle(DesignTokens.Colors.accentTeal)
+                Text(L10n.tr("report.checkpoint.saved", checkpoint.completedChunks, checkpoint.totalChunks))
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(DesignTokens.Colors.inkPrimary)
+                Spacer(minLength: 0)
+            }
+            ProgressView(value: checkpoint.fraction, total: 1.0)
+                .tint(DesignTokens.Colors.accentTeal)
+            AdaptiveRow(spacing: DesignTokens.Spacing.sm) {
+                Button {
+                    meetingController.startReportGeneration(for: record.id, resetCheckpoint: true)
+                } label: {
+                    Label(L10n.tr("report.checkpoint.restart"), systemImage: "arrow.counterclockwise")
+                        .font(.footnote.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.touch)
+                }
+                .buttonStyle(.bordered)
+                .tint(DesignTokens.Colors.accentTeal)
+                .disabled(!hasText || isAudioBusy)
+
+                Button {
+                    meetingController.startReportGeneration(for: record.id, resetCheckpoint: false)
+                } label: {
+                    Label(L10n.tr("report.checkpoint.resume"), systemImage: "play.fill")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle((hasText && !isAudioBusy) ? DesignTokens.Colors.accentOnSolid : DesignTokens.Colors.inkSecondary)
+                        .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.touch)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!hasText || isAudioBusy)
+            }
+        }
+        .padding(DesignTokens.Spacing.md)
+        .background(
+            DesignTokens.Colors.surface,
+            in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+                .stroke(DesignTokens.Colors.accentTeal.opacity(DesignTokens.Opacity.borderAccent), lineWidth: 1)
+        )
     }
 
     @ViewBuilder
