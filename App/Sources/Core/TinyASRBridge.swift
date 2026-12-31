@@ -1001,6 +1001,113 @@ actor TinyASREngine {
         return rms > 0.002
     }
 
+    /// Transcribes any `AVAudioFile`-readable audio file (`.m4a`, `.wav`, `.mp3`, `.caf`, `.aiff`) at
+    /// arbitrary sample rate and channel count using bounded-RAM streaming resampling to 16 kHz mono.
+    /// Honors cooperative `Task` cancellation between chunks and yields periodically so live actor traffic is never starved.
+    func transcribeAudioFile(
+        at url: URL,
+        language: DictationLanguage,
+        candidateCodes: [String] = ["fr", "en"],
+        autoFallbackCode: String = "fr",
+        contextText: String? = nil,
+        vocabulary: [String] = []
+    ) async throws -> TinyASRResult {
+        try Task.checkCancellation()
+        let started = CFAbsoluteTimeGetCurrent()
+
+        let resolvedCode: String
+        let confidence: Float?
+        if language == .auto {
+            var probeSamples: [Float] = []
+            probeSamples.reserveCapacity(160_000)
+            try AudioStorage.stream16kMonoChunks(from: url, chunkFrames: 32_000, maxTotalFrames: 400_000) { chunk in
+                try Task.checkCancellation()
+                probeSamples.append(contentsOf: chunk)
+            }
+            try Task.checkCancellation()
+            guard !probeSamples.isEmpty else { throw TinyASRError.emptyAudio }
+            let candidatesCSV = Self.normalizeCandidates(candidateCodes, fallback: autoFallbackCode).joined(separator: ",")
+            let detected = try detectLanguage(samples: probeSamples, candidates: candidatesCSV, fallback: autoFallbackCode)
+            resolvedCode = detected.code
+            confidence = detected.confidence
+        } else {
+            resolvedCode = language.rawValue
+            confidence = nil
+        }
+
+        try Task.checkCancellation()
+        let packName = DictationLanguage.modelPack(forResolvedCode: resolvedCode)
+        let model = try ensurePackLoaded(packName)
+
+        var err = [CChar](repeating: 0, count: 512)
+        guard let fileDecoder = tinyasr_file_new(model, resolvedCode, fileBeam, &err, err.count) else {
+            throw TinyASRError.decodeFailed(String(cString: err))
+        }
+        defer { tinyasr_file_free(fileDecoder) }
+
+        let vocabArg = vocabulary.isEmpty ? nil : vocabulary.joined(separator: "\n")
+        let trimmedContext = contextText?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ctxArg = (trimmedContext?.isEmpty ?? true) ? nil : String(trimmedContext!.suffix(500))
+        if vocabArg != nil || ctxArg != nil {
+            tinyasr_file_set_context(fileDecoder, vocabArg, ctxArg, nil, 0)
+        }
+
+        var segments: [MeetingSegment] = []
+        var allPieces: [String] = []
+
+        func drainChunks() {
+            while let rawJSON = tinyasr_file_next(fileDecoder) {
+                let s = String(cString: rawJSON)
+                guard let data = s.data(using: .utf8),
+                      let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+                      !arr.isEmpty else {
+                    continue
+                }
+                var chunkPieces: [String] = []
+                TinyASRFormatter.appendWordObjects(arr, into: &chunkPieces)
+                TinyASRFormatter.appendWordObjects(arr, into: &allPieces)
+                let chunkText = TinyASRFormatter.format(pieces: chunkPieces, languageCode: resolvedCode)
+                if !chunkText.isEmpty {
+                    let startSec = max(0, ((arr.first?["start"] as? NSNumber)?.doubleValue ?? 0) - 0.3)
+                    segments.append(MeetingSegment(timestamp: startSec, text: chunkText, languageCode: resolvedCode))
+                }
+            }
+        }
+
+        let lead = [Float](repeating: 0, count: 4800) // 0.3 s
+        lead.withUnsafeBufferPointer { buf in
+            tinyasr_file_push(fileDecoder, buf.baseAddress, buf.count)
+        }
+
+        var pushedAny = false
+        try AudioStorage.stream16kMonoChunks(from: url, chunkFrames: 80_000) { chunk in
+            try Task.checkCancellation()
+            guard !chunk.isEmpty, let base = chunk.baseAddress else { return }
+            pushedAny = true
+            tinyasr_file_push(fileDecoder, base, chunk.count)
+            drainChunks()
+        }
+
+        try Task.checkCancellation()
+        guard pushedAny else { throw TinyASRError.emptyAudio }
+
+        let tail = [Float](repeating: 0, count: 9600) // 0.6 s
+        tail.withUnsafeBufferPointer { buf in
+            tinyasr_file_push(fileDecoder, buf.baseAddress, buf.count)
+        }
+        tinyasr_file_finish(fileDecoder)
+        drainChunks()
+
+        let joined = TinyASRFormatter.format(pieces: allPieces, languageCode: resolvedCode)
+        return TinyASRResult(
+            text: joined,
+            resolvedLanguage: resolvedCode,
+            detectedConfidence: confidence,
+            processingSeconds: CFAbsoluteTimeGetCurrent() - started,
+            segments: segments
+        )
+    }
+
     // MARK: - Full-context Chunked File Transcription (~2-3 MiB RAM even for hour-long meetings)
 
     func transcribeCAFSegments(

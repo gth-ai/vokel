@@ -106,6 +106,10 @@ struct RecordDetailView: View {
             VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
                 headerSection(for: record)
 
+                if controller.lastImportedRecordID == record.id {
+                    importedBanner(for: record)
+                }
+
                 if let copiedMessage {
                     HStack(spacing: DesignTokens.Spacing.sm) {
                         Image(systemName: "checkmark.circle.fill")
@@ -159,6 +163,15 @@ struct RecordDetailView: View {
                 .accessibilityLabel(L10n.tr("detail.a11y.copy_active"))
 
                 Menu {
+                    if !meetingController.encodingAudioRecordIDs.contains(record.id) {
+                        ShareLink(
+                            item: VokelPackageExportItem(record: record),
+                            preview: SharePreview(VokelTransferService.suggestedFilename(for: record))
+                        ) {
+                            Label(L10n.tr("transfer.export_package"), systemImage: "ipad.and.iphone")
+                        }
+                        Divider()
+                    }
                     ShareLink(item: activeShareText(for: record)) {
                         Label(L10n.tr("dictate.action.share_text"), systemImage: "text.alignleft")
                     }
@@ -213,7 +226,8 @@ struct RecordDetailView: View {
                         } label: {
                             Label(L10n.tr("detail.menu.regenerate_report"), systemImage: "sparkles")
                         }
-                    } else if meetingController.reportProgress[record.id] == nil {
+                    } else if meetingController.reportProgress[record.id] == nil
+                                && !record.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Button {
                             activePane = .report
                             meetingController.startReportGeneration(for: record.id)
@@ -316,6 +330,64 @@ struct RecordDetailView: View {
     }
 
     // MARK: - Header & Adaptive Section Switcher
+
+    @ViewBuilder
+    private func importedBanner(for record: DictationRecord) -> some View {
+        let hasText = !record.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let canOfferReport = record.kind == .meeting
+            && hasText
+            && record.meetingReport == nil
+            && meetingController.reportProgress[record.id] == nil
+            && meetingController.reportAvailability(for: DictationLanguage(rawValue: record.languageCode) ?? .fr).isAvailable
+
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+            HStack(spacing: DesignTokens.Spacing.sm) {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(DesignTokens.Colors.success)
+                Text(L10n.tr("transfer.detail.imported_banner"))
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(DesignTokens.Colors.inkPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button {
+                    controller.lastImportedRecordID = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DesignTokens.Colors.inkSecondary)
+                        .frame(width: DesignTokens.Target.touch, height: DesignTokens.Target.touch)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.tr("common.close"))
+            }
+
+            if canOfferReport {
+                Button {
+                    controller.lastImportedRecordID = nil
+                    activePane = .report
+                    meetingController.startReportGeneration(for: record.id)
+                } label: {
+                    Label(L10n.tr("report.generate_local"), systemImage: "sparkles")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DesignTokens.Colors.accentOnSolid)
+                        .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.touch)
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("vokel.detail.importedGenerateReport")
+            }
+        }
+        .padding(DesignTokens.Spacing.md)
+        .background(
+            DesignTokens.Colors.surface,
+            in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+                .stroke(DesignTokens.Colors.accentTeal.opacity(DesignTokens.Opacity.borderAccent), lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("vokel.detail.importedBanner")
+    }
 
     private func headerSection(for record: DictationRecord) -> some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
@@ -420,11 +492,18 @@ struct RecordDetailView: View {
             .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous).stroke(DesignTokens.Colors.border, lineWidth: 1))
         } else if let report = record.meetingReport {
             VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
-                if let coverage = record.reportCoverage, coverage.isPartial {
+                let isPartial = record.reportStatus == .partial || record.reportCoverage?.isPartial == true
+                if isPartial {
+                    let partialText: String = {
+                        if let coverage = record.reportCoverage, coverage.isPartial {
+                            return L10n.tr("report.partial.banner", coverage.processedBlocks, coverage.totalBlocks)
+                        }
+                        return L10n.tr("report.partial.banner_generic")
+                    }()
                     HStack(alignment: .top, spacing: DesignTokens.Spacing.sm) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(DesignTokens.Colors.warning)
-                        Text(L10n.tr("report.partial.banner", coverage.processedBlocks, coverage.totalBlocks))
+                        Text(partialText)
                             .font(.footnote)
                             .foregroundStyle(DesignTokens.Colors.inkPrimary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -555,15 +634,17 @@ struct RecordDetailView: View {
                         .foregroundStyle(DesignTokens.Colors.inkSecondary)
                 }
 
+                let hasText = !record.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 Button {
                     meetingController.startReportGeneration(for: record.id)
                 } label: {
                     Label(L10n.tr("report.generate_local"), systemImage: "sparkles")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(DesignTokens.Colors.accentOnSolid)
+                        .foregroundStyle(hasText ? DesignTokens.Colors.accentOnSolid : DesignTokens.Colors.inkSecondary)
                         .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.touch)
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(!hasText)
             }
             .padding(DesignTokens.Spacing.lg)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -650,9 +731,10 @@ struct RecordDetailView: View {
                         }
                     }
                 } else {
-                    Text(record.text)
+                    let hasText = !record.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    Text(hasText ? record.text : L10n.tr("meeting.active.no_speech_placeholder"))
                         .font(.body)
-                        .foregroundStyle(DesignTokens.Colors.inkPrimary)
+                        .foregroundStyle(hasText ? DesignTokens.Colors.inkPrimary : DesignTokens.Colors.inkSecondary)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }

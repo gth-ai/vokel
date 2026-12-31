@@ -52,6 +52,25 @@ targets:
           - CFBundleURLName: ca.gth.vokel
             CFBundleURLSchemes:
               - vokel
+        LSSupportsOpeningDocumentsInPlace: false
+        UISupportsDocumentBrowser: false
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Vokel Recording Package
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Owner
+            LSItemContentTypes:
+              - ca.gth.vokel.package
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: ca.gth.vokel.package
+            UTTypeDescription: Vokel Recording Package
+            UTTypeConformsTo:
+              - public.data
+              - public.content
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - vokel
+              public.mime-type:
+                - application/x-vokel
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UILaunchScreen:

@@ -68,6 +68,20 @@ final class VokelUITests: XCTestCase {
         sleep(1)
         capture("03_historique")
 
+        // 3b. Open Import Recording sheet from History toolbar and inspect layout
+        let importButton = app.buttons["vokel.history.importButton"].firstMatch
+        XCTAssertTrue(importButton.waitForExistence(timeout: 3), "Expected Import button in History toolbar")
+        importButton.tap()
+        let importPkgBtn = app.buttons["vokel.import.packageButton"].firstMatch
+        XCTAssertTrue(importPkgBtn.waitForExistence(timeout: 4), "Expected ImportRecordingView sheet to open")
+        XCTAssertTrue(app.buttons["vokel.import.audioButton"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["vokel.import.submitButton"].firstMatch.exists)
+        capture("03b_import_sheet")
+        let importCancelBtn = app.buttons["vokel.import.cancelButton"].firstMatch
+        XCTAssertTrue(importCancelBtn.waitForExistence(timeout: 3))
+        importCancelBtn.tap()
+        XCTAssertTrue(importButton.waitForExistence(timeout: 4), "Expected clean return to History after dismissing Import sheet")
+
         // 4. Open seeded meeting record and inspect RecordDetailView
         let meetingQuery = ProcessInfo.processInfo.environment["VOKEL_MEETING_QUERY"] ?? "Comité produit"
         let seededMeeting = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", meetingQuery)).firstMatch

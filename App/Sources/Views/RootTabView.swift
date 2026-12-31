@@ -13,6 +13,7 @@ struct RootTabView: View {
     @State private var historyNavigationPath: [UUID] = []
     @State private var iPadSelectedRecordID: UUID?
     @State private var showingMeetingSetup = false
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -57,6 +58,25 @@ struct RootTabView: View {
                 selectedTab = .dictate
             }
         }
+        .onChange(of: controller.pendingOpenedRecordID, initial: true) { _, newID in
+            guard let recordID = newID else { return }
+            controller.pendingOpenedRecordID = nil
+            showingMeetingSetup = false
+            openRecordInHistory(recordID)
+        }
+        .alert(
+            L10n.tr("transfer.error.alert_title"),
+            isPresented: Binding(
+                get: { controller.importErrorMessage != nil },
+                set: { if !$0 { controller.importErrorMessage = nil } }
+            )
+        ) {
+            Button(L10n.tr("common.ok"), role: .cancel) {
+                controller.importErrorMessage = nil
+            }
+        } message: {
+            Text(controller.importErrorMessage ?? "")
+        }
         .sheet(isPresented: $showingMeetingSetup) {
             MeetingSetupSheet(meetingController: meetingController)
         }
@@ -75,7 +95,12 @@ struct RootTabView: View {
 
     private func openRecordInHistory(_ recordID: UUID) {
         selectedTab = .history
-        iPadSelectedRecordID = recordID
-        historyNavigationPath = [recordID]
+        if horizontalSizeClass == .regular {
+            iPadSelectedRecordID = recordID
+            historyNavigationPath = []
+        } else {
+            iPadSelectedRecordID = nil
+            historyNavigationPath = [recordID]
+        }
     }
 }

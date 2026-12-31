@@ -36,6 +36,7 @@ struct HistoryView: View {
     @State private var filter: HistoryFilter = .all
     @State private var confirmClearAll = false
     @State private var pendingDeleteRecord: DictationRecord?
+    @State private var showingImportSheet = false
 
     private var filteredRecords: [DictationRecord] {
         let byKind = controller.history.records.filter { record in
@@ -126,11 +127,21 @@ struct HistoryView: View {
     private func historyListContent(isSplitView: Bool) -> some View {
         Group {
             if controller.history.records.isEmpty {
-                ContentUnavailableView(
-                    L10n.tr("history.empty.title"),
-                    systemImage: "waveform.path",
-                    description: Text(L10n.tr("history.empty.body"))
-                )
+                ContentUnavailableView {
+                    Label(L10n.tr("history.empty.title"), systemImage: "waveform.path")
+                } description: {
+                    Text(L10n.tr("history.empty.body"))
+                } actions: {
+                    Button {
+                        showingImportSheet = true
+                    } label: {
+                        Label(L10n.tr("transfer.import.empty_cta"), systemImage: "square.and.arrow.down")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DesignTokens.Colors.accentOnSolid)
+                            .frame(minHeight: DesignTokens.Target.touch)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(DesignTokens.Colors.background.ignoresSafeArea())
             } else if isSplitView {
@@ -152,8 +163,16 @@ struct HistoryView: View {
         .navigationTitle(L10n.tr("tab.history"))
         .searchable(text: $query, prompt: L10n.tr("history.search.prompt"))
         .toolbar {
-            if !controller.history.records.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    showingImportSheet = true
+                } label: {
+                    Image(systemName: "square.and.arrow.down")
+                }
+                .accessibilityLabel(L10n.tr("transfer.import.nav_title"))
+                .accessibilityIdentifier("vokel.history.importButton")
+
+                if !controller.history.records.isEmpty {
                     Menu {
                         Button(role: .destructive) {
                             confirmClearAll = true
@@ -166,6 +185,19 @@ struct HistoryView: View {
                     .accessibilityLabel(L10n.tr("history.a11y.options"))
                 }
             }
+        }
+        .sheet(isPresented: $showingImportSheet) {
+            ImportRecordingView(
+                controller: controller,
+                meetingController: meetingController,
+                onImported: { recordID in
+                    if horizontalSizeClass == .regular {
+                        selectedRecordID = recordID
+                    } else {
+                        navigationPath = [recordID]
+                    }
+                }
+            )
         }
         .confirmationDialog(
             L10n.tr("history.clear_all.title"),
@@ -326,6 +358,14 @@ struct HistoryView: View {
                     onResumeInDictate(record)
                 } label: {
                     Label(L10n.tr("history.context.resume"), systemImage: "waveform")
+                }
+            }
+            if !meetingController.encodingAudioRecordIDs.contains(record.id) {
+                ShareLink(
+                    item: VokelPackageExportItem(record: record),
+                    preview: SharePreview(VokelTransferService.suggestedFilename(for: record))
+                ) {
+                    Label(L10n.tr("transfer.export_package"), systemImage: "ipad.and.iphone")
                 }
             }
             Divider()

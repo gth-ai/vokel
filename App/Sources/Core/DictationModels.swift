@@ -378,8 +378,16 @@ struct DictationRecord: Codable, Identifiable, Equatable {
 }
 
 enum DurationFormatter {
+    static let maxDisplayableSeconds: Double = 7 * 86_400
+
+    private static func clampedTotalSeconds(_ seconds: Double, rounded: Bool) -> Int {
+        guard seconds.isFinite else { return 0 }
+        let clamped = min(max(0, seconds), maxDisplayableSeconds)
+        return Int(rounded ? clamped.rounded() : clamped)
+    }
+
     static func compact(_ seconds: Double) -> String {
-        let total = max(0, Int(seconds.rounded()))
+        let total = clampedTotalSeconds(seconds, rounded: true)
         let h = total / 3600
         let m = (total % 3600) / 60
         let s = total % 60
@@ -395,7 +403,7 @@ enum DurationFormatter {
     }
 
     static func clock(_ seconds: TimeInterval) -> String {
-        let total = max(0, Int(seconds))
+        let total = clampedTotalSeconds(seconds, rounded: false)
         let h = total / 3600
         let m = (total % 3600) / 60
         let s = total % 60
@@ -511,25 +519,37 @@ final class HistoryStore {
         records.first { $0.id == id }
     }
 
-    func append(_ record: DictationRecord) {
-        records.insert(record, at: 0)
+    @discardableResult
+    func append(_ record: DictationRecord) -> Bool {
+        let previousRecords = records
+        var candidate = records
+        candidate.insert(record, at: 0)
         // Enforce rolling limit ONLY on quick dictations; meetings are never silently evicted.
         var dictationSeen = 0
         var kept: [DictationRecord] = []
-        for item in records {
+        var evictedAudioFilenames: [String] = []
+        for item in candidate {
             if item.kind == .meeting {
                 kept.append(item)
             } else {
                 dictationSeen += 1
                 if dictationSeen <= maxDictationCount {
                     kept.append(item)
-                } else {
-                    AudioStorage.deleteFile(named: item.audioFilename, directory: recordingsDirectory)
+                } else if let audio = item.audioFilename, !audio.isEmpty {
+                    evictedAudioFilenames.append(audio)
                 }
             }
         }
         records = kept
-        persist()
+        guard persist() else {
+            // Roll back atomically so evicted records and their audio files are never lost on disk-full/write error.
+            records = previousRecords
+            return false
+        }
+        for filename in evictedAudioFilenames {
+            AudioStorage.deleteFile(named: filename, directory: recordingsDirectory)
+        }
+        return true
     }
 
     func update(
@@ -543,6 +563,7 @@ final class HistoryStore {
         segments: [MeetingSegment]? = nil
     ) {
         guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
+        let textChanged = records[idx].text != text
         records[idx].text = text
         if clearTranslation {
             records[idx].translatedText = nil
@@ -563,6 +584,9 @@ final class HistoryStore {
         }
         if let segments {
             records[idx].segments = segments
+        } else if textChanged && records[idx].kind == .dictation {
+            // Invalidate stale timed segments whenever a dictation's canonical text is edited or resumed.
+            records[idx].segments = nil
         }
         persist()
     }

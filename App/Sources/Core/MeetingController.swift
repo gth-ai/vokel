@@ -66,8 +66,9 @@ final class MeetingController {
     private(set) var captureWarningMessage: String?
     private(set) var recoveredMeetingsCount: Int = 0
 
-    // Decoupled report generation progress per recordID (does not block starting a new quick dictation!)
+    // Decoupled report generation & post-meeting audio encoding progress per recordID
     private(set) var reportProgress: [UUID: (current: Int, total: Int)] = [:]
+    private(set) var encodingAudioRecordIDs: Set<UUID> = []
     private var reportTasks: [UUID: Task<Void, Never>] = [:]
     private var reportTaskTokens: [UUID: UUID] = [:]
     private var reportBackgroundTasks: [UUID: UIBackgroundTaskIdentifier] = [:]
@@ -318,8 +319,12 @@ final class MeetingController {
         isStartingMeeting = true
         defer { isStartingMeeting = false }
 
-        // Mutual exclusion with quick dictation, playback, and offline speech readout
+        // Mutual exclusion with quick dictation, playback, offline speech readout, and imported audio ASR
         let dictation = DictationController.shared
+        guard !dictation.isTranscribingImportedAudio else {
+            errorMessage = VokelTransferError.transcriptionUnavailableDuringRecording.localizedDescription
+            return false
+        }
         if dictation.phase == .recording || dictation.phase == .starting {
             await dictation.stopAndTranscribe()
         }
@@ -796,6 +801,7 @@ final class MeetingController {
         recordID: UUID,
         sessionDirectory: URL?
     ) {
+        encodingAudioRecordIDs.insert(recordID)
         var encodeBGTask: UIBackgroundTaskIdentifier = .invalid
         encodeBGTask = UIApplication.shared.beginBackgroundTask(withName: "Vokel.EncodeMeetingAudio.\(recordID.uuidString)") {
             let taskToEnd = encodeBGTask
@@ -811,7 +817,8 @@ final class MeetingController {
                 recordID: recordID,
                 deleteSourceOnSuccess: false
             )
-            await MainActor.run {
+            await MainActor.run { [weak self] in
+                self?.encodingAudioRecordIDs.remove(recordID)
                 let dictation = DictationController.shared
                 if let filename {
                     if dictation.history.record(for: recordID) != nil {

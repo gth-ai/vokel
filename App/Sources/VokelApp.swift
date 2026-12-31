@@ -26,13 +26,14 @@ struct VokelApp: App {
                 .tint(DesignTokens.Colors.accent)
                 .preferredColorScheme(resolvedColorScheme)
                 .onOpenURL { url in
-                    controller.handleDeepLink(url)
+                    controller.handleIncomingURL(url)
                 }
                 .onAppear {
                     VokelShortcuts.updateAppShortcutParameters()
                     controller.onAppAppear()
                 }
                 .task {
+                    VokelTransferService.cleanupStaleTemporaryFiles()
                     await meetingController.recoverOrphanedSessionsIfNeeded()
                     if !KeyboardSessionServer.shared.isActiveOrArming {
                         _ = VokelSharedKeychain.updateSession { snap in

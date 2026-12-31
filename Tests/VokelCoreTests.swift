@@ -1600,4 +1600,491 @@ final class VokelCoreTests: XCTestCase {
         _ = try await matchingStop.perform()
         XCTAssertFalse(shared.isArmed, "Matching Live Activity Stop button must disarm the active session")
     }
+
+    // MARK: - Cross-Device .vokel Package & External Audio/Transcript Import
+
+    func testVokelPackageRoundTripPreservesAudioSegmentsMarkersAndAssignsFreshID() throws {
+        let tmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vokel-transfer-roundtrip-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let srcRecDir = tmpRoot.appendingPathComponent("SourceRecordings", isDirectory: true)
+        let dstRecDir = tmpRoot.appendingPathComponent("DestRecordings", isDirectory: true)
+        try FileManager.default.createDirectory(at: srcRecDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dstRecDir, withIntermediateDirectories: true)
+
+        let frSamples = try loadFixtureSamples("test_fr")
+        let sourceID = UUID()
+        let savedAudio = try AudioStorage.saveM4A(samples: frSamples, recordID: sourceID, directory: srcRecDir)
+        let expectedDuration = try XCTUnwrap(AudioStorage.probeAudioDuration(at: AudioStorage.fileURL(for: savedAudio, directory: srcRecDir)))
+
+        let originalDate = Date(timeIntervalSince1970: 1_798_600_000)
+        let original = DictationRecord(
+            id: sourceID,
+            createdAt: originalDate,
+            kind: .meeting,
+            title: "Comité Recherche iPad -> iPhone",
+            text: "Bonjour tout le monde.\n\nWe need to finalize the release.",
+            languageCode: "fr",
+            engineUsed: SpeechEngineChoice.tinyASR.rawValue,
+            audioDurationSeconds: expectedDuration,
+            processingSeconds: 1.4,
+            translatedText: "Hello everyone.\n\nWe need to finalize the release.",
+            targetLanguageCode: "en",
+            audioFilename: savedAudio,
+            markers: [
+                MeetingMarker(timestamp: 1.2, label: "Budget Q2"),
+                MeetingMarker(timestamp: 3.0, label: "Action équipe")
+            ],
+            segments: [
+                MeetingSegment(timestamp: 0.4, text: "Bonjour tout le monde.", languageCode: "fr"),
+                MeetingSegment(timestamp: 2.1, text: "We need to finalize the release.", languageCode: "en")
+            ],
+            meetingReport: nil,
+            reportStatus: .generating, // Stale in-flight status must be sanitized to .none on export/import
+            reportError: "transient old error"
+        )
+
+        let packageURL = tmpRoot.appendingPathComponent("meeting.vokel")
+        let exportedURL = try VokelTransferService.exportPackage(
+            for: original,
+            recordingsDirectory: srcRecDir,
+            destinationURL: packageURL
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: exportedURL.path))
+
+        let imported = try VokelTransferService.extractPackage(from: exportedURL, recordingsDirectory: dstRecDir)
+        XCTAssertNotEqual(imported.id, original.id, "Imported record must receive a fresh UUID to avoid collisions")
+        XCTAssertEqual(imported.kind, .meeting)
+        XCTAssertEqual(imported.title, original.title)
+        XCTAssertEqual(imported.text, original.text)
+        XCTAssertEqual(imported.languageCode, "fr")
+        XCTAssertEqual(imported.translatedText, original.translatedText)
+        XCTAssertEqual(imported.targetLanguageCode, "en")
+        XCTAssertEqual(Int(imported.createdAt.timeIntervalSince1970), Int(originalDate.timeIntervalSince1970))
+        XCTAssertEqual(imported.segments?.count, 2)
+        XCTAssertEqual(imported.segments?[0].languageCode, "fr")
+        XCTAssertEqual(imported.segments?[1].languageCode, "en")
+        XCTAssertEqual(imported.markers?.count, 2)
+        XCTAssertEqual(imported.markers?[0].label, "Budget Q2")
+        XCTAssertEqual(imported.reportStatus, MeetingReportStatus.none, "Imported meeting without report must never arrive stuck in .generating")
+        XCTAssertNil(imported.reportError)
+
+        let importedAudioFilename = try XCTUnwrap(imported.audioFilename)
+        XCTAssertEqual(importedAudioFilename, "\(imported.id.uuidString).m4a")
+        let importedAudioURL = AudioStorage.fileURL(for: importedAudioFilename, directory: dstRecDir)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: importedAudioURL.path))
+        let importedDuration = try XCTUnwrap(AudioStorage.probeAudioDuration(at: importedAudioURL))
+        XCTAssertEqual(importedDuration, expectedDuration, accuracy: 0.15)
+    }
+
+    func testVokelPackageTextOnlyRoundTripSucceedsWithoutAudio() throws {
+        let tmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vokel-transfer-textonly-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let dstRecDir = tmpRoot.appendingPathComponent("DestRecordings", isDirectory: true)
+        try FileManager.default.createDirectory(at: dstRecDir, withIntermediateDirectories: true)
+
+        let original = DictationRecord(
+            kind: .meeting,
+            title: "Notes sans audio",
+            text: "Premier point sur l'architecture locale.",
+            languageCode: "fr",
+            engineUsed: "TinyASR",
+            audioDurationSeconds: 95,
+            processingSeconds: 0.8
+        )
+
+        let packageURL = tmpRoot.appendingPathComponent("text-only.vokel")
+        _ = try VokelTransferService.exportPackage(for: original, recordingsDirectory: tmpRoot, destinationURL: packageURL)
+        let imported = try VokelTransferService.extractPackage(from: packageURL, recordingsDirectory: dstRecDir)
+        XCTAssertNil(imported.audioFilename)
+        XCTAssertEqual(imported.title, "Notes sans audio")
+        XCTAssertEqual(imported.text, original.text)
+        XCTAssertEqual(imported.audioDurationSeconds, 95, accuracy: 0.01)
+    }
+
+    func testVokelPackageRejectsCorruptionAndLeavesZeroOrphanAudioFiles() throws {
+        let tmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vokel-transfer-corrupt-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let srcRecDir = tmpRoot.appendingPathComponent("Src", isDirectory: true)
+        let dstRecDir = tmpRoot.appendingPathComponent("Dst", isDirectory: true)
+        try FileManager.default.createDirectory(at: srcRecDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dstRecDir, withIntermediateDirectories: true)
+
+        let frSamples = try loadFixtureSamples("test_fr")
+        let recID = UUID()
+        let saved = try AudioStorage.saveM4A(samples: frSamples, recordID: recID, directory: srcRecDir)
+        let record = DictationRecord(
+            id: recID,
+            kind: .meeting,
+            title: "Integrity test",
+            text: "Bonjour",
+            languageCode: "fr",
+            engineUsed: "TinyASR",
+            audioDurationSeconds: 2.0,
+            processingSeconds: 0.3,
+            audioFilename: saved
+        )
+        let validURL = tmpRoot.appendingPathComponent("valid.vokel")
+        _ = try VokelTransferService.exportPackage(for: record, recordingsDirectory: srcRecDir, destinationURL: validURL)
+        let validBytes = try Data(contentsOf: validURL)
+
+        // 1. Bad magic header
+        var badMagic = validBytes
+        badMagic[0] = 0x00
+        let badMagicURL = tmpRoot.appendingPathComponent("bad-magic.vokel")
+        try badMagic.write(to: badMagicURL)
+        XCTAssertThrowsError(try VokelTransferService.extractPackage(from: badMagicURL, recordingsDirectory: dstRecDir)) { err in
+            XCTAssertEqual(err as? VokelTransferError, .invalidMagic)
+        }
+
+        // 2. Truncated payload
+        let truncatedURL = tmpRoot.appendingPathComponent("truncated.vokel")
+        try validBytes.prefix(validBytes.count - 16).write(to: truncatedURL)
+        XCTAssertThrowsError(try VokelTransferService.extractPackage(from: truncatedURL, recordingsDirectory: dstRecDir)) { err in
+            XCTAssertEqual(err as? VokelTransferError, .corruptStructure)
+        }
+
+        // 3. Trailing garbage bytes
+        var trailing = validBytes
+        trailing.append(contentsOf: [0xDE, 0xAD, 0xBE, 0xEF])
+        let trailingURL = tmpRoot.appendingPathComponent("trailing.vokel")
+        try trailing.write(to: trailingURL)
+        XCTAssertThrowsError(try VokelTransferService.extractPackage(from: trailingURL, recordingsDirectory: dstRecDir)) { err in
+            XCTAssertEqual(err as? VokelTransferError, .corruptStructure)
+        }
+
+        // 4. Bit-flip in audio payload -> SHA-256 mismatch
+        var flipped = validBytes
+        flipped[flipped.count - 1] ^= 0xFF
+        let flippedURL = tmpRoot.appendingPathComponent("flipped.vokel")
+        try flipped.write(to: flippedURL)
+        XCTAssertThrowsError(try VokelTransferService.extractPackage(from: flippedURL, recordingsDirectory: dstRecDir)) { err in
+            XCTAssertEqual(err as? VokelTransferError, .checksumMismatch)
+        }
+
+        // 5. Oversized manifest length (> 10 MiB)
+        var hugeHeader = Data(VokelTransferService.magicBytes)
+        var hugeLen = UInt32(50 * 1024 * 1024).bigEndian
+        withUnsafeBytes(of: &hugeLen) { hugeHeader.append(contentsOf: $0) }
+        let hugeURL = tmpRoot.appendingPathComponent("huge-manifest.vokel")
+        try hugeHeader.write(to: hugeURL)
+        XCTAssertThrowsError(try VokelTransferService.extractPackage(from: hugeURL, recordingsDirectory: dstRecDir)) { err in
+            XCTAssertEqual(err as? VokelTransferError, .manifestTooLarge)
+        }
+
+        // 6. Future unsupported schema version
+        let futureManifest = VokelTransferManifest(
+            schemaVersion: 99,
+            exportedAt: Date(),
+            record: VokelTransferredRecord(from: record),
+            audioFileExtension: nil,
+            audioByteCount: 0,
+            audioSHA256: nil
+        )
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        let mData = try enc.encode(futureManifest)
+        var futurePkg = Data(VokelTransferService.magicBytes)
+        var mLen = UInt32(mData.count).bigEndian
+        withUnsafeBytes(of: &mLen) { futurePkg.append(contentsOf: $0) }
+        futurePkg.append(mData)
+        let futureURL = tmpRoot.appendingPathComponent("future-v99.vokel")
+        try futurePkg.write(to: futureURL)
+        XCTAssertThrowsError(try VokelTransferService.extractPackage(from: futureURL, recordingsDirectory: dstRecDir)) { err in
+            XCTAssertEqual(err as? VokelTransferError, .unsupportedVersion(99))
+        }
+
+        // Zero orphaned files left in dstRecDir across all failure paths
+        let leftover = try FileManager.default.contentsOfDirectory(at: dstRecDir, includingPropertiesForKeys: nil)
+        XCTAssertTrue(leftover.isEmpty, "Failed package imports must leave zero orphan files, found: \(leftover)")
+    }
+
+    func testExternalStereo44kWAVImportsToM4AAndTranscribesWithTinyASR() async throws {
+        let tmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vokel-external-wav-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+        try FileManager.default.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+
+        // Upsample real 16 kHz French speech fixture into a 44.1 kHz STEREO WAV (simulating external recorder/macOS)
+        let fr16k = try loadFixtureSamples("test_fr")
+        let srcFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
+        let stereo44k = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 44_100, channels: 2, interleaved: false)!
+        let wavURL = tmpRoot.appendingPathComponent("external_stereo_44k.wav")
+
+        let converter = try XCTUnwrap(AVAudioConverter(from: srcFormat, to: stereo44k))
+        let inBuf = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: srcFormat, frameCapacity: AVAudioFrameCount(fr16k.count)))
+        inBuf.frameLength = AVAudioFrameCount(fr16k.count)
+        fr16k.withUnsafeBufferPointer { ptr in
+            inBuf.floatChannelData![0].update(from: ptr.baseAddress!, count: fr16k.count)
+        }
+        let outCap = AVAudioFrameCount(Double(fr16k.count) * (44_100.0 / 16_000.0)) + 1024
+        let outBuf = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: stereo44k, frameCapacity: outCap))
+        var fed = false
+        var err: NSError?
+        _ = converter.convert(to: outBuf, error: &err) { _, status in
+            if fed { status.pointee = .endOfStream; return nil }
+            fed = true
+            status.pointee = .haveData
+            return inBuf
+        }
+        XCTAssertNil(err)
+        XCTAssertGreaterThan(outBuf.frameLength, 44_100)
+
+        do {
+            let wavWriter = try AVAudioFile(forWriting: wavURL, settings: stereo44k.settings)
+            try wavWriter.write(from: outBuf)
+        }
+
+        // 1. Import external 44.1 kHz stereo WAV -> compact 16 kHz mono M4A
+        let recDir = tmpRoot.appendingPathComponent("Recordings", isDirectory: true)
+        let importedID = UUID()
+        let imported = try AudioStorage.importAudioFile(from: wavURL, recordID: importedID, directory: recDir)
+        XCTAssertEqual(imported.filename, "\(importedID.uuidString).m4a")
+        XCTAssertEqual(imported.durationSeconds, Double(fr16k.count) / 16_000.0, accuracy: 0.2)
+
+        // 2. Transcribe imported M4A AND original 44.1 kHz stereo WAV via streaming TinyASREngine.transcribeAudioFile
+        let engine = TinyASREngine()
+        let resFromWAV = try await engine.transcribeAudioFile(at: wavURL, language: .fr, autoFallbackCode: "fr")
+        XCTAssertTrue(
+            resFromWAV.text.lowercased().contains("bonjour"),
+            "Expected streaming 44.1 kHz stereo WAV decode to recognize French speech, got: \(resFromWAV.text)"
+        )
+        let m4aURL = AudioStorage.fileURL(for: imported.filename, directory: recDir)
+        let resFromM4A = try await engine.transcribeAudioFile(at: m4aURL, language: .fr, autoFallbackCode: "fr")
+        XCTAssertTrue(
+            resFromM4A.text.lowercased().contains("bonjour"),
+            "Expected imported M4A decode to recognize French speech, got: \(resFromM4A.text)"
+        )
+    }
+
+    func testTranscriptParserExtractsVokelMarkdownSegmentsAndPreservesPlainText() throws {
+        let md = """
+        # Comité Produit Hebdo
+
+        - **Date**: 30 décembre 2026
+        - **Durée**: 12 min
+        - **Langue**: Français
+
+        ## Repères
+
+        - `00:10` Budget validé
+
+        ## Transcription
+
+        **[00:05 · FR]** Bonjour à tous, on commence le point produit.
+
+        **[01:12 · EN]** Let's review the iPad import pipeline.
+        """
+        let parsedMD = try VokelTransferService.parseTranscriptText(md)
+        XCTAssertEqual(parsedMD.titleSuggestion, "Comité Produit Hebdo")
+        XCTAssertEqual(parsedMD.markers?.count, 1)
+        XCTAssertEqual(parsedMD.markers?[0].label, "Budget validé")
+        XCTAssertEqual(parsedMD.segments?.count, 2)
+        XCTAssertEqual(parsedMD.segments?[0].timestamp, 5)
+        XCTAssertEqual(parsedMD.segments?[0].languageCode, "fr")
+        XCTAssertEqual(parsedMD.segments?[1].timestamp, 72)
+        XCTAssertEqual(parsedMD.segments?[1].languageCode, "en")
+        XCTAssertTrue(parsedMD.text.contains("Bonjour à tous"))
+        XCTAssertTrue(parsedMD.text.contains("iPad import pipeline"))
+
+        // German Vokel Markdown export heading ("Transkription") must be parsed identically
+        let germanMD = """
+        # Produktbesprechung
+
+        - **Datum**: 30. Dezember 2026
+        - **Dauer**: 5 Min.
+
+        ## Transkription
+
+        **[00:03 · DE]** Guten Tag zusammen.
+        """
+        let parsedDE = try VokelTransferService.parseTranscriptText(germanMD)
+        XCTAssertEqual(parsedDE.titleSuggestion, "Produktbesprechung")
+        XCTAssertEqual(parsedDE.segments?.count, 1)
+        XCTAssertEqual(parsedDE.segments?[0].timestamp, 3)
+        XCTAssertEqual(parsedDE.segments?[0].languageCode, "de")
+
+        // Preamble before first timestamp MUST be preserved (never silently dropped)
+        let withPreamble = """
+        Participants: Hadrien, Alex
+        Ordre du jour: Déploiement iOS
+
+        [00:15] On commence la revue technique.
+        [01:02] Tout est validé pour la mise en ligne.
+        """
+        let parsedPreamble = try VokelTransferService.parseTranscriptText(withPreamble)
+        XCTAssertEqual(parsedPreamble.segments?.count, 3)
+        XCTAssertEqual(parsedPreamble.segments?[0].timestamp, 0)
+        XCTAssertTrue(parsedPreamble.text.contains("Participants: Hadrien, Alex"))
+        XCTAssertTrue(parsedPreamble.text.contains("revue technique"))
+
+        // UTF-8 BOM stripped + even-length Windows-1252/Latin-1 bytes never garbled as UTF-16
+        let utf8WithBOM = Data([0xEF, 0xBB, 0xBF]) + "# Réunion BOM\nTexte simple.".data(using: .utf8)!
+        let decodedBOM = try VokelTransferService.decodeTextData(utf8WithBOM)
+        XCTAssertTrue(decodedBOM.hasPrefix("# Réunion BOM"))
+        let cp1252Bytes = "Café résumé!".data(using: .windowsCP1252)! // 12 bytes (even length!)
+        XCTAssertEqual(cp1252Bytes.count % 2, 0)
+        let decodedCP1252 = try VokelTransferService.decodeTextData(cp1252Bytes)
+        XCTAssertEqual(decodedCP1252, "Café résumé!")
+
+        let plain = "Simple note de réunion sans horodatage.\nDeuxième paragraphe intact."
+        let parsedPlain = try VokelTransferService.parseTranscriptText(plain)
+        XCTAssertNil(parsedPlain.segments)
+        XCTAssertEqual(parsedPlain.text, plain)
+    }
+
+    func testVokelPackageRejectsUnboundedDurationsAndDurationFormatterNeverTraps() throws {
+        // DurationFormatter must never crash on non-finite, negative, or 1e300 values
+        XCTAssertEqual(DurationFormatter.clock(.nan), "00:00")
+        XCTAssertEqual(DurationFormatter.clock(.infinity), "00:00")
+        XCTAssertEqual(DurationFormatter.clock(-42), "00:00")
+        XCTAssertEqual(DurationFormatter.clock(1e300), "168:00:00")
+        XCTAssertFalse(DurationFormatter.compact(1e300).isEmpty)
+
+        let tmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vokel-extreme-ts-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+        try FileManager.default.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+
+        let extremeRecord = DictationRecord(
+            kind: .meeting,
+            title: "Extreme",
+            text: "Hello",
+            languageCode: "en",
+            engineUsed: "TinyASR",
+            audioDurationSeconds: 1e300,
+            processingSeconds: 1.0,
+            segments: [MeetingSegment(timestamp: 1e300, text: "Boom")]
+        )
+        let pkgURL = tmpRoot.appendingPathComponent("extreme.vokel")
+        _ = try VokelTransferService.exportPackage(for: extremeRecord, recordingsDirectory: tmpRoot, destinationURL: pkgURL)
+        XCTAssertThrowsError(try VokelTransferService.extractPackage(from: pkgURL, recordingsDirectory: tmpRoot)) { err in
+            XCTAssertEqual(err as? VokelTransferError, .corruptStructure)
+        }
+    }
+
+    func testExternalStereoRightChannelOnlySpeechSurvivesDownmixAndTranscribes() async throws {
+        let tmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vokel-right-only-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+        try FileManager.default.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+
+        // Create a 44.1 kHz STEREO WAV with LEFT = 100% SILENCE and RIGHT = real French speech
+        let fr16k = try loadFixtureSamples("test_fr")
+        let srcMono16 = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
+        let mono44 = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 44_100, channels: 1, interleaved: false)!
+        let stereo44 = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 44_100, channels: 2, interleaved: false)!
+
+        let conv = try XCTUnwrap(AVAudioConverter(from: srcMono16, to: mono44))
+        let inBuf = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: srcMono16, frameCapacity: AVAudioFrameCount(fr16k.count)))
+        inBuf.frameLength = AVAudioFrameCount(fr16k.count)
+        fr16k.withUnsafeBufferPointer { ptr in
+            inBuf.floatChannelData![0].update(from: ptr.baseAddress!, count: fr16k.count)
+        }
+        let outCap = AVAudioFrameCount(Double(fr16k.count) * (44_100.0 / 16_000.0)) + 1024
+        let mono44Buf = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: mono44, frameCapacity: outCap))
+        var fed = false
+        var err: NSError?
+        _ = conv.convert(to: mono44Buf, error: &err) { _, status in
+            if fed { status.pointee = .endOfStream; return nil }
+            fed = true
+            status.pointee = .haveData
+            return inBuf
+        }
+        XCTAssertNil(err)
+
+        let stereoBuf = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: stereo44, frameCapacity: mono44Buf.frameLength))
+        stereoBuf.frameLength = mono44Buf.frameLength
+        let n = Int(mono44Buf.frameLength)
+        stereoBuf.floatChannelData![0].initialize(repeating: 0, count: n) // LEFT = silent!
+        stereoBuf.floatChannelData![1].update(from: mono44Buf.floatChannelData![0], count: n) // RIGHT = speech!
+
+        let wavURL = tmpRoot.appendingPathComponent("right_channel_only.wav")
+        do {
+            let writer = try AVAudioFile(forWriting: wavURL, settings: stereo44.settings)
+            try writer.write(from: stereoBuf)
+        }
+
+        let recDir = tmpRoot.appendingPathComponent("Recordings", isDirectory: true)
+        let imported = try AudioStorage.importAudioFile(from: wavURL, recordID: UUID(), directory: recDir)
+        let m4aURL = AudioStorage.fileURL(for: imported.filename, directory: recDir)
+
+        let engine = TinyASREngine()
+        let result = try await engine.transcribeAudioFile(at: m4aURL, language: .fr, autoFallbackCode: "fr")
+        XCTAssertTrue(
+            result.text.lowercased().contains("bonjour"),
+            "Right-channel-only stereo speech must survive mono downmix and transcribe accurately, got: \(result.text)"
+        )
+    }
+
+    func testSaveM4AAppendingStreamsPriorAudioAndFailsClosedOnCorruptPriorFile() throws {
+        let tmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vokel-append-stream-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+        try FileManager.default.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+
+        let fr = try loadFixtureSamples("test_fr")
+        let recID = UUID()
+        let first = try AudioStorage.saveM4A(samples: fr, recordID: recID, directory: tmpRoot)
+        let d1 = try XCTUnwrap(AudioStorage.probeAudioDuration(at: AudioStorage.fileURL(for: first, directory: tmpRoot)))
+
+        let second = try AudioStorage.saveM4A(samples: fr, recordID: recID, appendingToExistingFilename: first, directory: tmpRoot)
+        let d2 = try XCTUnwrap(AudioStorage.probeAudioDuration(at: AudioStorage.fileURL(for: second, directory: tmpRoot)))
+        XCTAssertGreaterThan(d2, d1 * 1.8, "Appended M4A must preserve prior audio duration + new clip")
+
+        // Corrupt existing file must throw instead of silently replacing user audio with only new samples
+        let corruptName = "corrupt.m4a"
+        let corruptURL = tmpRoot.appendingPathComponent(corruptName)
+        let sentinel = Data("not-an-m4a-file".utf8)
+        try sentinel.write(to: corruptURL)
+        XCTAssertThrowsError(try AudioStorage.saveM4A(samples: fr, recordID: UUID(), appendingToExistingFilename: corruptName, directory: tmpRoot))
+        XCTAssertEqual(try Data(contentsOf: corruptURL), sentinel, "Corrupt prior file must not be overwritten on error")
+    }
+
+    func testHistoryStoreUpdateClearsStaleSegmentsOnDictationEdit() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vokel-stale-segs-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+
+        let store = HistoryStore(fileURL: tmpDir.appendingPathComponent("history.json"), recordingsDirectory: tmpDir)
+        let rec = DictationRecord(
+            kind: .dictation,
+            text: "Ancien texte confidentiel.",
+            languageCode: "fr",
+            engineUsed: "Imported",
+            audioDurationSeconds: 5,
+            processingSeconds: 0,
+            segments: [MeetingSegment(timestamp: 0, text: "Ancien texte confidentiel.", languageCode: "fr")]
+        )
+        XCTAssertTrue(store.append(rec))
+        store.update(id: rec.id, text: "Nouveau texte nettoyé.")
+        let updated = try XCTUnwrap(store.record(for: rec.id))
+        XCTAssertEqual(updated.text, "Nouveau texte nettoyé.")
+        XCTAssertNil(updated.segments, "Editing dictation text must invalidate stale timed segments")
+
+        // Transactional append rollback: if persist() fails (e.g., unwritable/missing parent directory),
+        // append returns false, rolls back records, and NEVER deletes evicted dictation audio files.
+        let unwriteableHistoryURL = tmpDir.appendingPathComponent("missing-parent-dir/history.json")
+        let sentinelAudio = tmpDir.appendingPathComponent("keep.m4a")
+        try Data("audio".utf8).write(to: sentinelAudio)
+        let rollbackStore = HistoryStore(fileURL: unwriteableHistoryURL, recordingsDirectory: tmpDir)
+        let ok = rollbackStore.append(DictationRecord(
+            kind: .dictation,
+            text: "Will fail persist",
+            languageCode: "fr",
+            engineUsed: "TinyASR",
+            audioDurationSeconds: 1,
+            processingSeconds: 0.1,
+            audioFilename: "keep.m4a"
+        ))
+        XCTAssertFalse(ok, "append() must return false when atomic persist fails")
+        XCTAssertTrue(rollbackStore.records.isEmpty, "Failed append() must roll back in-memory records")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sentinelAudio.path))
+    }
 }

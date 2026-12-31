@@ -142,6 +142,16 @@ final class DictationController {
     private(set) var suggestedTerms: [VocabularyStore.Change] = []
     private(set) var feedbackMessage: String?
 
+    // Cross-device package / external audio & transcript import state
+    var pendingOpenedRecordID: UUID?
+    var lastImportedRecordID: UUID?
+    var importErrorMessage: String?
+    private(set) var isImportingExternalFile = false
+    private(set) var isTranscribingImportedAudio = false
+    private var incomingImportQueue: [URL] = []
+    private var activeIncomingURLKeys: Set<String> = []
+    private var incomingQueueTask: Task<Void, Never>?
+
     // Apple Speech status
     private(set) var appleSpeechAssetInstalled = false
     private(set) var appleSpeechDownloading = false
@@ -533,6 +543,10 @@ final class DictationController {
 
     func startRecording() async {
         guard !MeetingController.shared.isActive else { return }
+        guard !isTranscribingImportedAudio else {
+            showFeedback(L10n.tr("transfer.error.recording_active"))
+            return
+        }
         guard phase == .idle || { if case .error = phase { return true } else { return false } }() else { return }
 
         // Transition immediately to `.starting` BEFORE any await to block concurrent starts/Action Button double-taps.
@@ -1293,6 +1307,284 @@ final class DictationController {
 
     func dismissSuggestedTerm(_ change: VocabularyStore.Change) {
         suggestedTerms.removeAll { $0.term.lowercased() == change.term.lowercased() }
+    }
+
+    private var isLiveCaptureActive: Bool {
+        phase == .recording || phase == .starting || MeetingController.shared.isActive
+    }
+
+    private static func isDirectChildOfAppInbox(_ url: URL) -> Bool {
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            return false
+        }
+        guard (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true else {
+            return false
+        }
+        let inboxDir = docs.appendingPathComponent("Inbox", isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
+        let parentDir = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+        return parentDir == inboxDir
+    }
+
+    func handleIncomingURL(_ url: URL) {
+        if url.isFileURL {
+            enqueueIncomingFileURL(url)
+            return
+        }
+        handleDeepLink(url)
+    }
+
+    private func enqueueIncomingFileURL(_ url: URL) {
+        let key = url.standardizedFileURL.path
+        guard activeIncomingURLKeys.insert(key).inserted else { return }
+        incomingImportQueue.append(url)
+        if incomingQueueTask == nil {
+            incomingQueueTask = Task { [weak self] in
+                await self?.drainIncomingImportQueue()
+            }
+        }
+    }
+
+    private func drainIncomingImportQueue() async {
+        isImportingExternalFile = true
+        defer {
+            isImportingExternalFile = false
+            incomingQueueTask = nil
+        }
+
+        while !incomingImportQueue.isEmpty {
+            let url = incomingImportQueue.removeFirst()
+            let key = url.standardizedFileURL.path
+            defer { activeIncomingURLKeys.remove(key) }
+            await importIncomingVokelFile(url)
+        }
+    }
+
+    private func importIncomingVokelFile(_ url: URL) async {
+        let isInboxCopy = Self.isDirectChildOfAppInbox(url)
+        guard url.pathExtension.lowercased() == "vokel" else {
+            if isInboxCopy {
+                try? FileManager.default.removeItem(at: url)
+            }
+            importErrorMessage = VokelTransferError.invalidMagic.localizedDescription
+            return
+        }
+
+        do {
+            let record = try await importVokelPackage(from: url, cleanupInboxCopy: isInboxCopy)
+            if isLiveCaptureActive {
+                showFeedback(L10n.tr("transfer.toast.imported_in_history", record.displayTitle))
+            } else {
+                pendingOpenedRecordID = record.id
+            }
+        } catch {
+            importErrorMessage = error.localizedDescription
+            if !isLiveCaptureActive {
+                cues.play(.error, soundEnabled: soundsEnabled, hapticsEnabled: hapticsEnabled)
+            }
+        }
+    }
+
+    @discardableResult
+    func importVokelPackage(from url: URL, cleanupInboxCopy: Bool = false) async throws -> DictationRecord {
+        let canCleanupInbox = cleanupInboxCopy && Self.isDirectChildOfAppInbox(url)
+        let extracted: DictationRecord
+        do {
+            extracted = try await Task.detached(priority: .userInitiated) {
+                try VokelTransferService.extractPackage(from: url)
+            }.value
+        } catch let transferErr as VokelTransferError {
+            if canCleanupInbox && transferErr.isDeterministicFormatRejection {
+                try? FileManager.default.removeItem(at: url)
+            }
+            throw transferErr
+        } catch {
+            throw error
+        }
+
+        guard history.append(extracted) else {
+            AudioStorage.deleteFile(named: extracted.audioFilename)
+            let detail = history.lastPersistenceError ?? L10n.tr("transfer.error.unreadable_file")
+            throw VokelTransferError.storageWriteFailed(detail)
+        }
+
+        if canCleanupInbox {
+            try? FileManager.default.removeItem(at: url)
+        }
+        lastImportedRecordID = extracted.id
+        refreshSavedAudioStorage()
+        if !isLiveCaptureActive {
+            cues.notifySuccess(hapticsEnabled: hapticsEnabled)
+        }
+        return extracted
+    }
+
+    @discardableResult
+    func importExternalRecording(
+        stagedAudioURL: URL?,
+        originalAudioName: String?,
+        transcriptText: String,
+        kind: RecordingKind,
+        title: String?,
+        language: DictationLanguage,
+        transcribeAudioIfNoTranscript: Bool,
+        autoGenerateReport: Bool
+    ) async throws -> DictationRecord {
+        try Task.checkCancellation()
+        let parsed = try await Task.detached(priority: .userInitiated) {
+            try VokelTransferService.parseTranscriptText(transcriptText)
+        }.value
+        try Task.checkCancellation()
+
+        let hasAudio = stagedAudioURL != nil
+        let hasTranscript = !parsed.text.isEmpty
+        guard hasAudio || hasTranscript else {
+            throw VokelTransferError.emptyPackage
+        }
+
+        let needsLocalASR = hasAudio && !hasTranscript && transcribeAudioIfNoTranscript
+        if needsLocalASR {
+            guard !isLiveCaptureActive
+                    && phase == .idle
+                    && !KeyboardSessionServer.shared.isActiveOrArming
+                    && !isTranscribingImportedAudio else {
+                throw VokelTransferError.transcriptionUnavailableDuringRecording
+            }
+        }
+
+        let newID = UUID()
+        var storedAudioFilename: String? = nil
+        var probedDuration: Double = 0
+
+        if let stagedAudioURL {
+            do {
+                let imported = try await Task.detached(priority: .userInitiated) {
+                    try AudioStorage.importAudioFile(from: stagedAudioURL, recordID: newID)
+                }.value
+                storedAudioFilename = imported.filename
+                probedDuration = imported.durationSeconds
+            } catch is CancellationError {
+                AudioStorage.deleteFile(named: "\(newID.uuidString).m4a")
+                throw CancellationError()
+            } catch let err as NSError where VokelTransferService.isStorageOrDiskError(err) {
+                AudioStorage.deleteFile(named: "\(newID.uuidString).m4a")
+                throw VokelTransferError.storageWriteFailed(err.localizedDescription)
+            } catch {
+                AudioStorage.deleteFile(named: "\(newID.uuidString).m4a")
+                throw VokelTransferError.unreadableAudio
+            }
+        }
+
+        var finalText = parsed.text
+        var finalSegments = parsed.segments
+        let finalMarkers = parsed.markers
+        var resolvedLang: String = {
+            if language != .auto { return language.rawValue }
+            if hasTranscript, let detected = VokelTransferService.detectTranscriptLanguage(for: parsed.text) {
+                return detected
+            }
+            if kind == .meeting {
+                return MeetingController.shared.resolvedReportLanguageCode(for: .auto)
+            }
+            return effectiveFallbackLanguageCode()
+        }()
+        var engineLabel = L10n.tr("transfer.engine.imported")
+        var processingSeconds: Double = 0
+
+        if needsLocalASR, let storedAudioFilename {
+            // Re-verify mutual exclusion right before acquiring TinyASR after the audio copy await.
+            guard !isLiveCaptureActive
+                    && phase == .idle
+                    && !KeyboardSessionServer.shared.isActiveOrArming
+                    && !isTranscribingImportedAudio else {
+                AudioStorage.deleteFile(named: storedAudioFilename)
+                throw VokelTransferError.transcriptionUnavailableDuringRecording
+            }
+
+            isTranscribingImportedAudio = true
+            defer { isTranscribingImportedAudio = false }
+
+            let storedURL = AudioStorage.fileURL(for: storedAudioFilename)
+            let fallbackCode = (kind == .meeting)
+                ? MeetingController.shared.resolvedReportLanguageCode(for: .auto)
+                : effectiveFallbackLanguageCode()
+            let candidateCodes = MeetingController.shared.meetingCandidateLanguages.map(\.rawValue)
+            let hints = vocabulary.hints(for: language == .auto ? fallbackCode : language.rawValue)
+            do {
+                let asrResult = try await engine.transcribeAudioFile(
+                    at: storedURL,
+                    language: language,
+                    candidateCodes: candidateCodes,
+                    autoFallbackCode: fallbackCode,
+                    vocabulary: hints
+                )
+                try Task.checkCancellation()
+                finalText = asrResult.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !asrResult.segments.isEmpty {
+                    finalSegments = asrResult.segments
+                }
+                resolvedLang = asrResult.resolvedLanguage
+                processingSeconds = asrResult.processingSeconds
+                engineLabel = SpeechEngineChoice.tinyASR.rawValue
+            } catch {
+                AudioStorage.deleteFile(named: storedAudioFilename)
+                throw error
+            }
+        }
+
+        let trimmedUserTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let audioStemTitle: String? = {
+            guard let originalAudioName, !originalAudioName.isEmpty else { return nil }
+            let stem = URL(fileURLWithPath: originalAudioName)
+                .deletingPathExtension()
+                .lastPathComponent
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return stem.isEmpty ? nil : stem
+        }()
+        let resolvedTitle = (trimmedUserTitle?.isEmpty == false)
+            ? String(trimmedUserTitle!.prefix(VokelTransferService.maxTitleCharacters))
+            : (parsed.titleSuggestion ?? audioStemTitle)
+
+        let canGenerateReport = kind == .meeting
+            && autoGenerateReport
+            && !finalText.isEmpty
+            && MeetingController.shared.reportAvailability(
+                for: DictationLanguage(rawValue: resolvedLang) ?? .fr
+            ).isAvailable
+
+        let record = DictationRecord(
+            id: newID,
+            createdAt: Date(),
+            kind: kind,
+            title: resolvedTitle,
+            text: finalText,
+            languageCode: resolvedLang,
+            engineUsed: engineLabel,
+            audioDurationSeconds: min(probedDuration, VokelTransferService.maxTimestampSeconds),
+            processingSeconds: min(processingSeconds, VokelTransferService.maxTimestampSeconds),
+            audioFilename: storedAudioFilename,
+            markers: finalMarkers,
+            segments: finalSegments,
+            meetingReport: nil,
+            reportStatus: canGenerateReport ? .generating : MeetingReportStatus.none,
+            reportError: nil
+        )
+
+        guard history.append(record) else {
+            AudioStorage.deleteFile(named: storedAudioFilename)
+            let detail = history.lastPersistenceError ?? L10n.tr("transfer.error.unreadable_file")
+            throw VokelTransferError.storageWriteFailed(detail)
+        }
+
+        lastImportedRecordID = record.id
+        refreshSavedAudioStorage()
+        if !isLiveCaptureActive {
+            cues.notifySuccess(hapticsEnabled: hapticsEnabled)
+        }
+
+        if canGenerateReport {
+            MeetingController.shared.startReportGeneration(for: record.id)
+        }
+        return record
     }
 
     func handleDeepLink(_ url: URL) {

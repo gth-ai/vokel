@@ -444,7 +444,335 @@ enum AudioStorage {
         return total
     }
 
+    static let maxImportAudioBytes: UInt64 = 500 * 1024 * 1024
+    static let maxImportDurationSeconds: Double = 12 * 3600
+
+    /// Probes the readable duration in seconds of a single audio file (`.m4a`, `.wav`, `.mp3`, `.caf`, `.aiff`).
+    static func probeAudioDuration(at url: URL) -> Double? {
+        guard let file = try? AVAudioFile(forReading: url),
+              file.fileFormat.sampleRate > 0,
+              file.length > 0 else {
+            return nil
+        }
+        let duration = Double(file.length) / file.fileFormat.sampleRate
+        guard duration.isFinite, duration > 0 else { return nil }
+        return duration
+    }
+
+    /// Streams any `AVAudioFile`-readable audio file in bounded-RAM 16 kHz mono Float32 chunks.
+    /// Properly downmixes multi-channel (stereo+) audio, propagates all read/conversion errors,
+    /// and honors cooperative Swift `Task` cancellation between chunks.
+    static func stream16kMonoChunks(
+        from url: URL,
+        chunkFrames: AVAudioFrameCount = 32_000,
+        maxTotalFrames: Int? = nil,
+        onChunk: (UnsafeBufferPointer<Float>) throws -> Void
+    ) throws {
+        let reader = try AVAudioFile(forReading: url)
+        guard reader.length > 0, reader.fileFormat.sampleRate > 0 else {
+            throw NSError(domain: "Vokel.AudioStorage", code: 10)
+        }
+        let srcFormat = reader.processingFormat
+        let targetFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: 16_000,
+            channels: 1,
+            interleaved: false
+        )!
+
+        var emittedTotal = 0
+
+        if srcFormat.sampleRate == 16_000
+            && srcFormat.channelCount == 1
+            && srcFormat.commonFormat == .pcmFormatFloat32 {
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: srcFormat, frameCapacity: chunkFrames) else {
+                throw NSError(domain: "Vokel.AudioStorage", code: 11)
+            }
+            while reader.framePosition < reader.length {
+                try Task.checkCancellation()
+                if let cap = maxTotalFrames, emittedTotal >= cap { break }
+                buffer.frameLength = 0
+                try reader.read(into: buffer, frameCount: chunkFrames)
+                guard buffer.frameLength > 0, let ch = buffer.floatChannelData?[0] else { break }
+                let count: Int
+                if let cap = maxTotalFrames {
+                    count = min(Int(buffer.frameLength), cap - emittedTotal)
+                } else {
+                    count = Int(buffer.frameLength)
+                }
+                if count <= 0 { break }
+                try onChunk(UnsafeBufferPointer(start: ch, count: count))
+                emittedTotal += count
+            }
+            return
+        }
+
+        // Convert to mono Float32 at source sample rate first (manual average guarantees ALL channels,
+        // including right-channel-only speech or >2 channels, are preserved without channel dropping),
+        // then resample cleanly to 16 kHz if sample rates differ.
+        let monoSourceFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: srcFormat.sampleRate,
+            channels: 1,
+            interleaved: false
+        )!
+
+        guard let converter = AVAudioConverter(from: monoSourceFormat, to: targetFormat) else {
+            throw NSError(domain: "Vokel.AudioStorage", code: 12)
+        }
+        converter.downmix = true
+
+        let inChunkFrames: AVAudioFrameCount = 32_768
+        guard let rawBuffer = AVAudioPCMBuffer(pcmFormat: srcFormat, frameCapacity: inChunkFrames),
+              let monoBuffer = AVAudioPCMBuffer(pcmFormat: monoSourceFormat, frameCapacity: inChunkFrames),
+              let outBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: chunkFrames) else {
+            throw NSError(domain: "Vokel.AudioStorage", code: 13)
+        }
+
+        var reachedEOF = false
+        var readError: Error? = nil
+        while true {
+            try Task.checkCancellation()
+            if let cap = maxTotalFrames, emittedTotal >= cap { break }
+            outBuffer.frameLength = 0
+            var convError: NSError?
+            let status = converter.convert(to: outBuffer, error: &convError) { requestedPackets, outStatus in
+                if readError != nil || reachedEOF || reader.framePosition >= reader.length {
+                    reachedEOF = true
+                    outStatus.pointee = .endOfStream
+                    return nil
+                }
+                let toRead = min(inChunkFrames, max(1, requestedPackets))
+                rawBuffer.frameLength = 0
+                do {
+                    try reader.read(into: rawBuffer, frameCount: toRead)
+                } catch {
+                    readError = error
+                    reachedEOF = true
+                    outStatus.pointee = .endOfStream
+                    return nil
+                }
+                let frames = Int(rawBuffer.frameLength)
+                if frames == 0 {
+                    reachedEOF = true
+                    outStatus.pointee = .endOfStream
+                    return nil
+                }
+                monoBuffer.frameLength = rawBuffer.frameLength
+                if let dst = monoBuffer.floatChannelData?[0] {
+                    let chCount = Int(srcFormat.channelCount)
+                    if chCount == 1, let src0 = rawBuffer.floatChannelData?[0] {
+                        dst.update(from: src0, count: frames)
+                    } else if chCount > 1, let channels = rawBuffer.floatChannelData {
+                        let scale = 1.0 / Float(chCount)
+                        for i in 0..<frames {
+                            var sum: Float = 0
+                            for c in 0..<chCount {
+                                sum += channels[c][i]
+                            }
+                            dst[i] = sum * scale
+                        }
+                    } else {
+                        readError = NSError(domain: "Vokel.AudioStorage", code: 14)
+                        reachedEOF = true
+                        outStatus.pointee = .endOfStream
+                        return nil
+                    }
+                }
+                outStatus.pointee = .haveData
+                return monoBuffer
+            }
+
+            if let readError {
+                throw readError
+            }
+            if let convError {
+                throw convError
+            }
+            if status == .error {
+                throw NSError(domain: "Vokel.AudioStorage", code: 15)
+            }
+
+            if outBuffer.frameLength > 0, let ch = outBuffer.floatChannelData?[0] {
+                let count: Int
+                if let cap = maxTotalFrames {
+                    count = min(Int(outBuffer.frameLength), cap - emittedTotal)
+                } else {
+                    count = Int(outBuffer.frameLength)
+                }
+                if count > 0 {
+                    try onChunk(UnsafeBufferPointer(start: ch, count: count))
+                    emittedTotal += count
+                }
+            }
+
+            if status == .endOfStream {
+                break
+            }
+            if outBuffer.frameLength == 0 && reachedEOF {
+                break
+            }
+        }
+    }
+
+    /// Imports an external audio file (`.m4a`, `.mp3`, `.wav`, `.caf`, `.aiff`, `.aac`) into local
+    /// `Recordings/<recordID>.m4a` storage using bounded streaming I/O (zero full-file RAM spikes).
+    /// Verifies actual audio frame decoding, duration bounds, output size bounds, and transcoded duration parity.
+    static func importAudioFile(
+        from sourceURL: URL,
+        recordID: UUID,
+        directory: URL = recordingsDirectory,
+        maxBytes: UInt64 = maxImportAudioBytes,
+        maxDurationSeconds: Double = maxImportDurationSeconds
+    ) throws -> (filename: String, durationSeconds: Double) {
+        let fm = FileManager.default
+        let vals = try sourceURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard vals.isRegularFile == true, vals.isSymbolicLink != true else {
+            throw NSError(domain: "Vokel.AudioStorage", code: 20)
+        }
+        if let size = vals.fileSize, UInt64(max(0, size)) > maxBytes {
+            throw NSError(domain: "Vokel.AudioStorage", code: 21)
+        }
+
+        // Verify source audio is genuinely readable and within duration cap before copying/transcoding.
+        let sourceAudio = try AVAudioFile(forReading: sourceURL)
+        guard sourceAudio.length > 0, sourceAudio.fileFormat.sampleRate > 0 else {
+            throw NSError(domain: "Vokel.AudioStorage", code: 22)
+        }
+        let sourceDuration = Double(sourceAudio.length) / sourceAudio.fileFormat.sampleRate
+        guard sourceDuration.isFinite, sourceDuration > 0, sourceDuration <= maxDurationSeconds else {
+            throw NSError(domain: "Vokel.AudioStorage", code: 25)
+        }
+
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let filename = "\(recordID.uuidString).m4a"
+        let destURL = directory.appendingPathComponent(filename)
+        let tempURL = directory.appendingPathComponent("\(recordID.uuidString).import.tmp.m4a")
+        try? fm.removeItem(at: tempURL)
+        defer { try? fm.removeItem(at: tempURL) }
+
+        let verifiedDuration: Double
+        if sourceURL.pathExtension.lowercased() == "m4a" {
+            // Preserve M4A container without unnecessary re-encoding via bounded 64 KB copy.
+            let reader = try FileHandle(forReadingFrom: sourceURL)
+            defer { try? reader.close() }
+            fm.createFile(atPath: tempURL.path, contents: nil)
+            let writer = try FileHandle(forWritingTo: tempURL)
+            var writerClosed = false
+            defer {
+                if !writerClosed { try? writer.close() }
+            }
+
+            var copiedBytes: UInt64 = 0
+            while true {
+                try Task.checkCancellation()
+                let stop: Bool = try autoreleasepool {
+                    let chunk = try reader.read(upToCount: 65_536) ?? Data()
+                    if chunk.isEmpty { return true }
+                    copiedBytes += UInt64(chunk.count)
+                    if copiedBytes > maxBytes {
+                        throw NSError(domain: "Vokel.AudioStorage", code: 21)
+                    }
+                    try writer.write(contentsOf: chunk)
+                    return false
+                }
+                if stop { break }
+            }
+            try writer.synchronize()
+            try writer.close()
+            writerClosed = true
+
+            // Verify actual audio frame decoding on the copied M4A (not just container metadata).
+            let verified = try AVAudioFile(forReading: tempURL)
+            guard verified.length > 0, verified.fileFormat.sampleRate > 0 else {
+                throw NSError(domain: "Vokel.AudioStorage", code: 23)
+            }
+            let probeCount: AVAudioFrameCount = min(4096, AVAudioFrameCount(min(verified.length, 4096)))
+            guard let probeBuf = AVAudioPCMBuffer(pcmFormat: verified.processingFormat, frameCapacity: probeCount) else {
+                throw NSError(domain: "Vokel.AudioStorage", code: 23)
+            }
+            try verified.read(into: probeBuf, frameCount: probeCount)
+            guard probeBuf.frameLength > 0 else {
+                throw NSError(domain: "Vokel.AudioStorage", code: 23)
+            }
+            verifiedDuration = Double(verified.length) / verified.fileFormat.sampleRate
+        } else {
+            // Stream-transcode non-M4A audio (WAV, MP3, CAF, AIFF, AAC) to compact 16 kHz mono AAC M4A.
+            let pcmFormat = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: 16_000,
+                channels: 1,
+                interleaved: false
+            )!
+            let outputSettings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 16_000,
+                AVNumberOfChannelsKey: 1,
+                AVEncoderBitRateKey: 48_000
+            ]
+            let maxDecodedFrames = Int64(maxDurationSeconds * 16_000.0) + 32_000
+            var writtenFrames: Int64 = 0
+            do {
+                let writer = try AVAudioFile(
+                    forWriting: tempURL,
+                    settings: outputSettings,
+                    commonFormat: .pcmFormatFloat32,
+                    interleaved: false
+                )
+                try stream16kMonoChunks(from: sourceURL, chunkFrames: 32_000) { chunk in
+                    guard !chunk.isEmpty,
+                          let writeBuf = AVAudioPCMBuffer(pcmFormat: pcmFormat, frameCapacity: AVAudioFrameCount(chunk.count)),
+                          let base = chunk.baseAddress else {
+                        return
+                    }
+                    writtenFrames += Int64(chunk.count)
+                    if writtenFrames > maxDecodedFrames {
+                        throw NSError(domain: "Vokel.AudioStorage", code: 25)
+                    }
+                    writeBuf.frameLength = AVAudioFrameCount(chunk.count)
+                    writeBuf.floatChannelData![0].update(from: base, count: chunk.count)
+                    try writer.write(from: writeBuf)
+                }
+            }
+            guard writtenFrames > 0 else {
+                throw NSError(domain: "Vokel.AudioStorage", code: 24)
+            }
+
+            // Re-open finalized M4A output to check output byte cap, real frame decode, and duration parity.
+            let outSize = (try? tempURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map { UInt64(max(0, $0)) } ?? 0
+            guard outSize > 0, outSize <= maxBytes else {
+                throw NSError(domain: "Vokel.AudioStorage", code: 21)
+            }
+            let verified = try AVAudioFile(forReading: tempURL)
+            guard verified.length > 0, verified.fileFormat.sampleRate > 0 else {
+                throw NSError(domain: "Vokel.AudioStorage", code: 23)
+            }
+            let probeCount: AVAudioFrameCount = min(4096, AVAudioFrameCount(min(verified.length, 4096)))
+            guard let probeBuf = AVAudioPCMBuffer(pcmFormat: verified.processingFormat, frameCapacity: probeCount) else {
+                throw NSError(domain: "Vokel.AudioStorage", code: 23)
+            }
+            try verified.read(into: probeBuf, frameCount: probeCount)
+            guard probeBuf.frameLength > 0 else {
+                throw NSError(domain: "Vokel.AudioStorage", code: 23)
+            }
+            let encodedDuration = Double(verified.length) / verified.fileFormat.sampleRate
+            let tolerance = max(1.0, sourceDuration * 0.03)
+            guard abs(encodedDuration - sourceDuration) <= tolerance else {
+                throw NSError(domain: "Vokel.AudioStorage", code: 26)
+            }
+            verifiedDuration = encodedDuration
+        }
+
+        if fm.fileExists(atPath: destURL.path) {
+            try fm.removeItem(at: destURL)
+        }
+        try fm.moveItem(at: tempURL, to: destURL)
+        return (filename, verifiedDuration)
+    }
+
     /// Saves 16 kHz mono Float32 samples to an AAC `.m4a` file (~360 KB/min).
+    /// When appending to an existing audio file, streams the existing recording in bounded 2 s chunks
+    /// so resuming long or high-sample-rate imported dictations never exhausts RAM or overwrites prior audio on error.
     @discardableResult
     static func saveM4A(
         samples: [Float],
@@ -454,21 +782,11 @@ enum AudioStorage {
     ) throws -> String {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
-        var combinedSamples: [Float] = []
-        if let existingFilename {
-            let existingURL = directory.appendingPathComponent(existingFilename)
-            if FileManager.default.fileExists(atPath: existingURL.path),
-               let prior = try? readSamples16kMono(from: existingURL) {
-                combinedSamples.append(contentsOf: prior)
-                combinedSamples.append(contentsOf: repeatElement(Float(0), count: 4000))
-            }
-        }
-        combinedSamples.append(contentsOf: samples)
-
         let filename = "\(recordID.uuidString).m4a"
         let destURL = directory.appendingPathComponent(filename)
         let tempURL = directory.appendingPathComponent("\(recordID.uuidString).tmp.m4a")
         try? FileManager.default.removeItem(at: tempURL)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
 
         let pcmFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
@@ -491,15 +809,38 @@ enum AudioStorage {
                 commonFormat: .pcmFormatFloat32,
                 interleaved: false
             )
+
+            if let existingFilename, !existingFilename.isEmpty {
+                let existingURL = directory.appendingPathComponent(existingFilename)
+                if FileManager.default.fileExists(atPath: existingURL.path) {
+                    try stream16kMonoChunks(from: existingURL, chunkFrames: 32_000) { chunk in
+                        guard !chunk.isEmpty,
+                              let buffer = AVAudioPCMBuffer(pcmFormat: pcmFormat, frameCapacity: AVAudioFrameCount(chunk.count)),
+                              let base = chunk.baseAddress else {
+                            return
+                        }
+                        buffer.frameLength = AVAudioFrameCount(chunk.count)
+                        buffer.floatChannelData![0].update(from: base, count: chunk.count)
+                        try audioFile.write(from: buffer)
+                    }
+                    // Write 250 ms silence separator before appended clip
+                    if let gapBuf = AVAudioPCMBuffer(pcmFormat: pcmFormat, frameCapacity: 4000) {
+                        gapBuf.frameLength = 4000
+                        gapBuf.floatChannelData![0].initialize(repeating: 0, count: 4000)
+                        try audioFile.write(from: gapBuf)
+                    }
+                }
+            }
+
             let chunkFrames = 16_000
             var offset = 0
-            while offset < combinedSamples.count {
-                let count = min(chunkFrames, combinedSamples.count - offset)
+            while offset < samples.count {
+                let count = min(chunkFrames, samples.count - offset)
                 guard let buffer = AVAudioPCMBuffer(pcmFormat: pcmFormat, frameCapacity: AVAudioFrameCount(count)) else {
                     break
                 }
                 buffer.frameLength = AVAudioFrameCount(count)
-                combinedSamples.withUnsafeBufferPointer { ptr in
+                samples.withUnsafeBufferPointer { ptr in
                     buffer.floatChannelData![0].update(from: ptr.baseAddress! + offset, count: count)
                 }
                 try audioFile.write(from: buffer)
