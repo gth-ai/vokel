@@ -13,6 +13,8 @@
 		04D8679119749A2F181AF883 /* ImportRecordingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F6E1326DA137F608D3842F1 /* ImportRecordingView.swift */; };
 		09154D57E7909B461B4F3CFF /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A6CCAE4936D2EDFA8C6BF721 /* Security.framework */; };
 		0996EA026225426E38C5B7AD /* DictateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50F2844C57D9EF8E70A67692 /* DictateView.swift */; };
+		0EE02D86CB55D19F4DB2FBC7 /* NaturalLanguage.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4C3F66466B9C7AB95ED3F9AC /* NaturalLanguage.framework */; };
+		12C29FAAE2505AD572264AB7 /* CoreML.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4C0D58A17D894290B33179AB /* CoreML.framework */; };
 		139157680F9C92B2C97F4A8F /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A6CCAE4936D2EDFA8C6BF721 /* Security.framework */; };
 		169E5A806835F60986FB5C25 /* VocabularyStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94080A85E3224B9618C3DA51 /* VocabularyStore.swift */; };
 		1993547E2F9C5D81E61395C4 /* VokelKeyboard.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 67F99D7C0DC372B53E0571CD /* VokelKeyboard.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -25,6 +27,8 @@
 		2BF4CB67370A85CB66664494 /* OpenVokelDictationIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4482DCA05DE0844808DAD25 /* OpenVokelDictationIntent.swift */; };
 		2D085BC69F257A99ECD0AE11 /* KeyboardStandbyIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94E0B0DA17677FEFB6B9266C /* KeyboardStandbyIntents.swift */; };
 		2DC33112F81A8ED624190E43 /* sounds in Resources */ = {isa = PBXBuildFile; fileRef = BAF0507B54ACF2D58EDEF579 /* sounds */; };
+		2F42F4EA1CF0BEC3F4F69EA2 /* Accelerate.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = DA9DB4211663C0124E8C7024 /* Accelerate.framework */; };
+		2F7C9C789BC64ABD34DD6F18 /* MeetingPrepareSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = B50D7A2C994D64C6A6E6616C /* MeetingPrepareSheet.swift */; };
 		31AACB87D348A398CA7E7C69 /* KeyboardSharedBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BC0A42120AF4E51E8A8F7CA /* KeyboardSharedBridge.swift */; };
 		3329E58A0D90BA0950B7F298 /* MeetingController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55930AF9FE934C00EF13ED2A /* MeetingController.swift */; };
 		3C758C4CC691C97B7CB21118 /* VocabularyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11F62BDFCBC86D43241139C0 /* VocabularyView.swift */; };
@@ -51,6 +55,7 @@
 		7D6CC249EA98E39CDB8D55C5 /* VokelApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9899892EA0746BC9A40B6D68 /* VokelApp.swift */; };
 		7FCED34511F0254DBB620BD0 /* Translation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8C80866DC195967CACA1588E /* Translation.framework */; };
 		7FD882CC8768828A1D28F135 /* KeyboardSharedBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BC0A42120AF4E51E8A8F7CA /* KeyboardSharedBridge.swift */; };
+		84E331EBA92E6D8CCF9CAA27 /* LocalSpeakerDiarizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67EBFA1D3831F2D23C55E15D /* LocalSpeakerDiarizer.swift */; };
 		85D160474E8E310DEA94FDE9 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8056CDC10C260FDC1F3F0314 /* SettingsView.swift */; };
 		86B568E7D6027C17BFF4A97B /* TinyASRBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4098BE065525297494A4651 /* TinyASRBridge.swift */; };
 		91447E79ED95829AA93AD2A6 /* TextComparison.swift in Sources */ = {isa = PBXBuildFile; fileRef = 768ACC3C32BC70259160E346 /* TextComparison.swift */; };
@@ -156,12 +161,15 @@
 		3CFBC53A39EDA36FA0E930C7 /* DesignTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignTokens.swift; sourceTree = "<group>"; };
 		486A6CC8B4FAEECC40282257 /* AcadieMarkView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AcadieMarkView.swift; sourceTree = "<group>"; };
 		4871AFBF1410FF3A28739147 /* DictationModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictationModels.swift; sourceTree = "<group>"; };
+		4C0D58A17D894290B33179AB /* CoreML.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreML.framework; path = System/Library/Frameworks/CoreML.framework; sourceTree = SDKROOT; };
+		4C3F66466B9C7AB95ED3F9AC /* NaturalLanguage.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = NaturalLanguage.framework; path = System/Library/Frameworks/NaturalLanguage.framework; sourceTree = SDKROOT; };
 		4C94267AA8CBF4AE0FD1D4B9 /* VokelUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VokelUITests.swift; sourceTree = "<group>"; };
 		50F2844C57D9EF8E70A67692 /* DictateView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictateView.swift; sourceTree = "<group>"; };
 		55930AF9FE934C00EF13ED2A /* MeetingController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingController.swift; sourceTree = "<group>"; };
 		5C8A2754290D78E43B34CC13 /* AdaptiveActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveActions.swift; sourceTree = "<group>"; };
 		5FFF31FE89CAF84F15883F3B /* AppleSpeechEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleSpeechEngine.swift; sourceTree = "<group>"; };
 		676FA72EEC46C674448AED7F /* Vokel.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Vokel.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		67EBFA1D3831F2D23C55E15D /* LocalSpeakerDiarizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalSpeakerDiarizer.swift; sourceTree = "<group>"; };
 		67F99D7C0DC372B53E0571CD /* VokelKeyboard.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = VokelKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		6F6E1326DA137F608D3842F1 /* ImportRecordingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportRecordingView.swift; sourceTree = "<group>"; };
 		70B2E5F031688D09DACFD91F /* VokelControls.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = VokelControls.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -191,6 +199,7 @@
 		AEB3C449D0CD8DD6DD6EE763 /* DictationController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictationController.swift; sourceTree = "<group>"; };
 		B40209F6EA9320093033371A /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
 		B4A88A25E79266D051989A76 /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
+		B50D7A2C994D64C6A6E6616C /* MeetingPrepareSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingPrepareSheet.swift; sourceTree = "<group>"; };
 		B76E140CB1C7623F33E33B2E /* WaveformView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WaveformView.swift; sourceTree = "<group>"; };
 		B8A530BF0917CAC385A005E8 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		B95D872394055BF2A6841D6A /* Network.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Network.framework; path = System/Library/Frameworks/Network.framework; sourceTree = SDKROOT; };
@@ -205,6 +214,7 @@
 		D47B7F18ECF5EDD86AC680C4 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		D4EC9B171766C6EEA246B92A /* DictationIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictationIntents.swift; sourceTree = "<group>"; };
 		D648308D22932D5A0F3251F3 /* Vokel-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Vokel-Bridging-Header.h"; sourceTree = "<group>"; };
+		DA9DB4211663C0124E8C7024 /* Accelerate.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Accelerate.framework; path = System/Library/Frameworks/Accelerate.framework; sourceTree = SDKROOT; };
 		DED975C2B821C6793F398D46 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
 		E030B2A05FCF1A9B01B52673 /* models */ = {isa = PBXFileReference; lastKnownFileType = folder; name = models; path = App/Resources/models; sourceTree = SOURCE_ROOT; };
 		E14891373855B86AF91DCFED /* AudioRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRecorder.swift; sourceTree = "<group>"; };
@@ -233,6 +243,9 @@
 			files = (
 				2359C5EAB9A25D97A6D8760C /* TinyASR.xcframework in Frameworks */,
 				97BD17301F5A14E2574BC7A3 /* AVFoundation.framework in Frameworks */,
+				2F42F4EA1CF0BEC3F4F69EA2 /* Accelerate.framework in Frameworks */,
+				12C29FAAE2505AD572264AB7 /* CoreML.framework in Frameworks */,
+				0EE02D86CB55D19F4DB2FBC7 /* NaturalLanguage.framework in Frameworks */,
 				F6AC1EF5DD8D3FBA34B62F1C /* Network.framework in Frameworks */,
 				52E02DC48D9E9C193521ADD9 /* Speech.framework in Frameworks */,
 				7FCED34511F0254DBB620BD0 /* Translation.framework in Frameworks */,
@@ -292,10 +305,13 @@
 		4C7C3969455101928F67E810 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
+				DA9DB4211663C0124E8C7024 /* Accelerate.framework */,
 				F2A168ED74DC67658F9E1BBF /* ActivityKit.framework */,
 				0FC3FB68A191921B232570A0 /* AppIntents.framework */,
 				749C57086E91116B96E81A72 /* AVFoundation.framework */,
+				4C0D58A17D894290B33179AB /* CoreML.framework */,
 				1807F6761FC5EB0DD8600649 /* FoundationModels.framework */,
+				4C3F66466B9C7AB95ED3F9AC /* NaturalLanguage.framework */,
 				B95D872394055BF2A6841D6A /* Network.framework */,
 				A6CCAE4936D2EDFA8C6BF721 /* Security.framework */,
 				23D30AE93E3FBB15142EBCAC /* Speech.framework */,
@@ -321,6 +337,7 @@
 				718E5AEB582A78409FD0D05B /* KeyboardLiveActivityManager.swift */,
 				91FEC33CE2849ECE9A922D0C /* KeyboardSessionServer.swift */,
 				9DBEBB29499942A70A5D0CD5 /* L10n.swift */,
+				67EBFA1D3831F2D23C55E15D /* LocalSpeakerDiarizer.swift */,
 				55930AF9FE934C00EF13ED2A /* MeetingController.swift */,
 				BBBFD394904722A24571F55D /* MeetingReportGenerator.swift */,
 				C40C0FF6FE6D5C7D9430906B /* SoundCues.swift */,
@@ -351,6 +368,7 @@
 				50F2844C57D9EF8E70A67692 /* DictateView.swift */,
 				F0D23C9C1C2649BA374414BF /* HistoryView.swift */,
 				6F6E1326DA137F608D3842F1 /* ImportRecordingView.swift */,
+				B50D7A2C994D64C6A6E6616C /* MeetingPrepareSheet.swift */,
 				2A2F23D6A17B61323F195343 /* MeetingRecordingView.swift */,
 				AD4949290D601BB7A370E2F5 /* MeetingSetupSheet.swift */,
 				1E1F62908965CCE4300DF7F5 /* RecordDetailView.swift */,
@@ -721,7 +739,9 @@
 				4CE7A03253C15FF96B13A984 /* KeyboardSharedBridge.swift in Sources */,
 				455EB49F2F9B3E5298D47F98 /* KeyboardStandbyIntents.swift in Sources */,
 				D87B63C7717DA09EBBA8638A /* L10n.swift in Sources */,
+				84E331EBA92E6D8CCF9CAA27 /* LocalSpeakerDiarizer.swift in Sources */,
 				3329E58A0D90BA0950B7F298 /* MeetingController.swift in Sources */,
+				2F7C9C789BC64ABD34DD6F18 /* MeetingPrepareSheet.swift in Sources */,
 				0303EE6BFF6726995F479BB4 /* MeetingRecordingView.swift in Sources */,
 				C55BBCB50C92E578B7296B3D /* MeetingReportGenerator.swift in Sources */,
 				2024E5A0FC0EDBA3111B3189 /* MeetingSetupSheet.swift in Sources */,

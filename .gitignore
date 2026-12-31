@@ -14,6 +14,7 @@ App/Resources/models/*.tzf
 App/Resources/models/*.onnx
 App/Resources/models/*.bin
 App/Resources/models/*.tpar
+App/Resources/models/*.mlmodelc/
 Frameworks/TinyASR.xcframework/
 vendor/
 

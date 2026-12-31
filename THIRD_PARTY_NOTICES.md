@@ -25,7 +25,19 @@ Voice activity detection uses [Silero VAD](https://github.com/snakers4/silero-va
 - License: MIT (`LICENSES/silero-vad-LICENSE.txt`).
 - Copyright (c) 2020-present Silero Team.
 
+## Speaker Diarization CoreML Models (PyAnnote + WeSpeaker)
+
+On-device speaker diarization uses modified CoreML conversions published by
+[Fluid Inference](https://huggingface.co/FluidInference/speaker-diarization-coreml):
+
+- `pyannote_segmentation.mlmodelc`: CoreML conversion of [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0)
+  (Copyright (c) 2023 CNRS, MIT License).
+- `wespeaker_int8.mlmodelc`: 8-bit palettized CoreML conversion of
+  [pyannote/wespeaker-voxceleb-resnet34-LM](https://huggingface.co/pyannote/wespeaker-voxceleb-resnet34-LM)
+  wrapping WeSpeaker VoxCeleb ResNet34-LM (CC-BY-4.0 License).
+
 ## Apple System Frameworks
 
-Vokel uses native iOS/iPadOS system frameworks: SwiftUI, AVFoundation, Speech, Translation,
-FoundationModels, AppIntents, and UniformTypeIdentifiers.
+Vokel uses native iOS/iPadOS system frameworks: SwiftUI, AVFoundation, CoreML, Accelerate,
+NaturalLanguage, Speech, Translation, FoundationModels, AppIntents, ActivityKit, WidgetKit,
+and UniformTypeIdentifiers.

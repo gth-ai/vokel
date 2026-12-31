@@ -5,6 +5,9 @@ struct MeetingSetupSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var title = ""
+    @State private var participantsInput = ""
+    @State private var vocabularyInput = ""
+    @State private var reportTemplate: MeetingReportTemplate = .auto
     @State private var language: DictationLanguage
     @State private var candidateLanguages: [DictationLanguage]
     @State private var generateReport: Bool
@@ -111,6 +114,14 @@ struct MeetingSetupSheet: View {
                     Toggle(L10n.tr("meeting.setup.toggle_report"), isOn: $generateReport)
                         .disabled(!reportAvailability.isAvailable)
 
+                    if generateReport && reportAvailability.isAvailable {
+                        Picker(L10n.tr("meeting.setup.template_label"), selection: $reportTemplate) {
+                            ForEach(MeetingReportTemplate.allCases) { tpl in
+                                Text(tpl.label).tag(tpl)
+                            }
+                        }
+                    }
+
                     Toggle(L10n.tr("meeting.setup.toggle_audio"), isOn: $saveAudio)
                 } header: {
                     Text(L10n.tr("meeting.setup.section_options"))
@@ -121,6 +132,22 @@ struct MeetingSetupSheet: View {
                     case .unavailable(let reason):
                         Text(L10n.tr("meeting.setup.footer_unavailable", reason))
                     }
+                }
+                .listRowBackground(DesignTokens.Colors.surface)
+                .listRowSeparatorTint(DesignTokens.Colors.border)
+
+                Section {
+                    TextField(L10n.tr("meeting.context.participants_placeholder"), text: $participantsInput)
+                        .textInputAutocapitalization(.words)
+                        .accessibilityIdentifier("vokel.meetingSetup.participants")
+
+                    TextField(L10n.tr("meeting.context.vocabulary_placeholder"), text: $vocabularyInput)
+                        .textInputAutocapitalization(.words)
+                        .accessibilityIdentifier("vokel.meetingSetup.vocabulary")
+                } header: {
+                    Text(L10n.tr("meeting.context.section_title"))
+                } footer: {
+                    Text(L10n.tr("meeting.context.footer"))
                 }
                 .listRowBackground(DesignTokens.Colors.surface)
                 .listRowSeparatorTint(DesignTokens.Colors.border)
@@ -148,11 +175,13 @@ struct MeetingSetupSheet: View {
             .background(DesignTokens.Colors.background.ignoresSafeArea())
             .navigationTitle(L10n.tr("meeting.setup.nav_title"))
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isStarting)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L10n.tr("common.cancel")) {
                         dismiss()
                     }
+                    .disabled(isStarting)
                     .accessibilityIdentifier("vokel.meetingSetup.cancel")
                 }
             }
@@ -167,7 +196,10 @@ struct MeetingSetupSheet: View {
                             language: language,
                             candidateLanguages: candidateLanguages,
                             generateReport: wantsReport,
-                            saveAudio: saveAudio
+                            saveAudio: saveAudio,
+                            participants: MeetingController.splitCommaTerms(participantsInput),
+                            meetingVocabulary: MeetingController.splitCommaTerms(vocabularyInput),
+                            reportTemplate: reportTemplate
                         )
                         isStarting = false
                         if started {

@@ -401,6 +401,7 @@ struct HistoryView: View {
         }
         controller.speechReadout.stop()
         meetingController.cancelReportGeneration(for: record.id)
+        meetingController.cancelAudioProcessing(for: record.id)
         controller.history.delete(id: record.id)
         KeyboardSessionServer.shared.clearSharedLastText()
         if controller.activeRecordID == record.id {

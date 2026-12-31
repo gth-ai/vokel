@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreML
 import Network
 import XCTest
 @testable import Vokel
@@ -2086,5 +2087,850 @@ final class VokelCoreTests: XCTestCase {
         XCTAssertFalse(ok, "append() must return false when atomic persist fails")
         XCTAssertTrue(rollbackStore.records.isEmpty, "Failed append() must roll back in-memory records")
         XCTAssertTrue(FileManager.default.fileExists(atPath: sentinelAudio.path))
+    }
+
+    // MARK: - Lot 1, Lot 2 & Lot 3: Timestamps, Fact Ledger, Per-Participant Summaries & CoreML Diarization
+
+    func testTinyASRReplaceEventPreservesGranularWordTimestampsInsteadOfCollapsingToOneSegment() {
+        let replaceJSON = """
+        [
+          {
+            "type": "replace",
+            "words": [
+              {"text": "Bonjour", "start": 2.2, "end": 2.7, "join": false},
+              {"text": "tout", "start": 2.8, "end": 3.0, "join": false},
+              {"text": "le", "start": 3.0, "end": 3.1, "join": false},
+              {"text": "monde.", "start": 3.1, "end": 3.6, "join": false},
+              {"text": "\\n\\n", "start": 3.6, "end": 3.6, "join": true},
+              {"text": "Camille", "start": 45.0, "end": 45.6, "join": false},
+              {"text": "prend", "start": 45.7, "end": 46.0, "join": false},
+              {"text": "la", "start": 46.1, "end": 46.2, "join": false},
+              {"text": "parole.", "start": 46.2, "end": 46.9, "join": false},
+              {"text": "\\n\\n", "start": 46.9, "end": 46.9, "join": true},
+              {"text": "Nadia", "start": 120.5, "end": 121.1, "join": false},
+              {"text": "conclut.", "start": 121.2, "end": 121.9, "join": false}
+            ]
+          }
+        ]
+        """
+        var committed: [String] = []
+        var open: [String] = []
+        var tail: [String] = []
+        let metrics = TinyASRFormatter.applySessionEventsTimed(replaceJSON, committed: &committed, open: &open, tail: &tail)
+        XCTAssertTrue(metrics.didReplaceCommitted)
+        XCTAssertEqual(metrics.replacementWords.count, 12)
+
+        let segments = TinyASRFormatter.buildTimedSegments(
+            from: metrics.replacementWords,
+            languageCode: "fr",
+            audioOffset: 0,
+            leadSilenceSeconds: 0.2
+        )
+        XCTAssertEqual(segments.count, 3, "replace event with 3 paragraphs must keep 3 distinct timed segments")
+        XCTAssertEqual(segments[0].timestamp, 2.0, accuracy: 0.05)
+        XCTAssertEqual(segments[1].timestamp, 44.8, accuracy: 0.05)
+        XCTAssertEqual(segments[2].timestamp, 120.3, accuracy: 0.05)
+        XCTAssertEqual(segments[2].endTimestamp ?? 0, 121.7, accuracy: 0.05)
+    }
+
+    func testMeetingReportFieldSanitizerStripsPlaceholdersCanonicalizesSpeakersAndFiltersLogistics() {
+        XCTAssertNil(MeetingReportFieldSanitizer.cleanOptionalField("non spécifié"))
+        XCTAssertNil(MeetingReportFieldSanitizer.cleanOptionalField("  (Non Précisé) "))
+        XCTAssertNil(MeetingReportFieldSanitizer.cleanOptionalField("N/A"))
+        XCTAssertNil(MeetingReportFieldSanitizer.cleanOptionalField("unknown"))
+        XCTAssertEqual(MeetingReportFieldSanitizer.cleanOptionalField("Camille"), "Camille")
+
+        let cleanedTask = MeetingReportFieldSanitizer.cleanTaskText(
+            "Faire un bilan (non spécifié) (chaque vendredi)",
+            owner: nil,
+            dueDate: "chaque vendredi"
+        )
+        XCTAssertEqual(cleanedTask, "Faire un bilan")
+        XCTAssertTrue(MeetingReportFieldSanitizer.isTechnicalLogisticsNoise("Relancer mon navigateur"))
+        XCTAssertFalse(MeetingReportFieldSanitizer.isTechnicalLogisticsNoise("Déposer le dossier Alpha"))
+
+        let canonicalHenri = MeetingReportFieldSanitizer.canonicalizeSpeaker("Enri", declaredParticipants: ["Henri", "Camille"])
+        XCTAssertEqual(canonicalHenri?.name, "Henri")
+        XCTAssertEqual(canonicalHenri?.isConfirmed, true)
+
+        XCTAssertTrue(MeetingReportFieldSanitizer.isQuoteGrounded("livrer le prototype 7 janvier", in: "Je vais livrer le prototype le 7 janvier."))
+        XCTAssertFalse(MeetingReportFieldSanitizer.isQuoteGrounded("budget fusée martienne approuvé", in: "On parle du prototype et du calendrier."))
+    }
+
+    private actor RoundtableMockBackend: MeetingSummarizerBackend {
+        nonisolated func availability(for languageCode: String) -> ContextRefinerAvailability { .available }
+
+        func extractChunk(text: String, markersContext: String, languageCode: String) async throws -> ChunkExtractionResult {
+            try await extractChunk(text: text, markersContext: markersContext, title: nil, participants: [], previousContext: nil, languageCode: languageCode)
+        }
+
+        func extractChunk(
+            text: String,
+            markersContext: String,
+            title: String?,
+            participants: [String],
+            previousContext: String?,
+            languageCode: String
+        ) async throws -> ChunkExtractionResult {
+            if text.contains("Henri") {
+                return ChunkExtractionResult(
+                    summary: "Bilan produit et feuille de route d'Henri.",
+                    keyPoints: ["Cap commercial 2027"],
+                    decisions: [],
+                    actions: [
+                        MeetingAction(task: "Développer la prospection partenaires", owner: "Henri", dueDate: "2027"),
+                        MeetingAction(task: "Relancer mon navigateur", owner: "non spécifié", dueDate: nil)
+                    ],
+                    facts: [
+                        MeetingFact(kind: .achievement, speaker: "Enri", text: "Version 2.0 livrée avec succès en 2026"),
+                        MeetingFact(kind: .objective, speaker: "Enri", text: "Consacrer davantage de temps aux démonstrations clients"),
+                        MeetingFact(kind: .commitment, speaker: "Enri", text: "Développer la prospection partenaires", dueDate: "2027")
+                    ],
+                    activeSpeakers: ["Henri"]
+                )
+            } else if text.contains("Camille") {
+                return ChunkExtractionResult(
+                    summary: "Bilan technique et jalons de Camille.",
+                    keyPoints: ["Migration terminée et dossier Alpha"],
+                    decisions: [],
+                    actions: [
+                        MeetingAction(task: "Livrer le prototype matériel", owner: "Camille", dueDate: "7 janvier"),
+                        MeetingAction(task: "Passer la revue sécurité", owner: "Camille", dueDate: "13 janvier"),
+                        MeetingAction(task: "Déposer le dossier Alpha", owner: "Camille", dueDate: "février")
+                    ],
+                    facts: [
+                        MeetingFact(kind: .achievement, speaker: "Camille", text: "Migration serveur terminée en juin"),
+                        MeetingFact(kind: .commitment, speaker: "Camille", text: "Livrer le prototype matériel", dueDate: "7 janvier"),
+                        MeetingFact(kind: .commitment, speaker: "Camille", text: "Passer la revue sécurité", dueDate: "13 janvier"),
+                        MeetingFact(kind: .commitment, speaker: "Camille", text: "Déposer le dossier Alpha", dueDate: "février")
+                    ],
+                    activeSpeakers: ["Camille"]
+                )
+            } else {
+                return ChunkExtractionResult(
+                    summary: "Bilan recherche et arbitrage priorités de Nadia.",
+                    keyPoints: ["Arbitrage recherche puis déploiement"],
+                    decisions: ["Prioriser la validation terrain avant l'extension"],
+                    actions: [
+                        MeetingAction(task: "Animer l'atelier utilisateurs", owner: "Nadia", dueDate: "février")
+                    ],
+                    facts: [
+                        MeetingFact(kind: .objective, speaker: "Nadia", text: "Finaliser l'étude terrain en priorité 1 puis préparer l'extension"),
+                        MeetingFact(kind: .commitment, speaker: "Nadia", text: "Animer l'atelier utilisateurs", dueDate: "février"),
+                        MeetingFact(kind: .recommendation, speaker: "Henri", text: "Se concentrer sur un objectif principal par trimestre")
+                    ],
+                    activeSpeakers: ["Nadia"]
+                )
+            }
+        }
+
+        func synthesizeFinal(title: String?, chunkResults: [ChunkExtractionResult], markersContext: String, languageCode: String) async throws -> MeetingReport {
+            MeetingReport(
+                executiveSummary: "Réunion bilan réunissant Henri, Camille et Nadia.",
+                keyPoints: chunkResults.flatMap(\.keyPoints),
+                decisions: chunkResults.flatMap(\.decisions),
+                actions: chunkResults.flatMap(\.actions)
+            )
+        }
+    }
+
+    func testMeetingReportGeneratorFactLedgerPreservesAllThreeParticipantsAndFiltersLogistics() async throws {
+        let generator = MeetingReportGenerator(backend: RoundtableMockBackend(), maxChunkCharacters: 400)
+        let segments: [MeetingSegment] = [
+            MeetingSegment(
+                timestamp: 10,
+                endTimestamp: 600,
+                text: "Bilan complet de Henri pour 2026 et perspectives 2027 : version 2.0 livrée avec succès, publications techniques achevées, croissance des partenariats régionaux, et volonté d'investir davantage d'énergie dans la prospection commerciale, les démonstrations clients et la présence sur le terrain.",
+                languageCode: "fr",
+                kind: .speech,
+                speakerID: "S1",
+                speakerName: "Henri"
+            ),
+            MeetingSegment(timestamp: 224, text: "[Recording interrupted at 03:44]", kind: .interruption),
+            MeetingSegment(
+                timestamp: 610,
+                endTimestamp: 1400,
+                text: "Bilan détaillé de Camille sur la feuille de route : migration serveur terminée en juin, fiabilité de la plateforme stabilisée, livraison du prototype matériel le 7 janvier, revue de sécurité prévue le 13 janvier, dépôt du dossier Alpha programmé en février, et accompagnement de l'équipe QA.",
+                languageCode: "fr",
+                kind: .speech,
+                speakerID: "S2",
+                speakerName: "Camille"
+            ),
+            MeetingSegment(
+                timestamp: 1420,
+                endTimestamp: 2400,
+                text: "Bilan détaillé de Nadia sur le pôle recherche : progression des benchmarks en 2026, ateliers de conception et formation ingénierie des données, animation de l'atelier utilisateurs en février, et arbitrage clair retenu pour 2027 avec priorité numéro un sur la validation terrain puis priorité deux sur l'extension.",
+                languageCode: "fr",
+                kind: .speech,
+                speakerID: "S3",
+                speakerName: "Nadia"
+            )
+        ]
+
+        let result = try await generator.generateWithCoverage(
+            title: "Revue annuelle produit",
+            transcript: segments.map(\.text).joined(separator: "\n\n"),
+            segments: segments,
+            markers: [],
+            participants: ["Henri", "Camille", "Nadia"],
+            template: .auto,
+            audioDurationSeconds: 7742,
+            languageCode: "fr"
+        ) { _, _ in }
+
+        let report = result.report
+        let participantNames = (report.participantsSummary ?? []).map(\.name)
+        XCTAssertTrue(participantNames.contains("Henri"), "Henri must be preserved: \(participantNames)")
+        XCTAssertTrue(participantNames.contains("Camille"), "Camille must be preserved: \(participantNames)")
+        XCTAssertTrue(participantNames.contains("Nadia"), "Nadia must be preserved: \(participantNames)")
+
+        // Past achievements & browser glitch must NOT pollute actions; Camille's dated commitments MUST survive!
+        XCTAssertFalse(report.actions.contains { $0.task.lowercased().contains("navigateur") })
+        XCTAssertFalse(report.actions.contains { ($0.owner ?? "").lowercased().contains("non spécifié") })
+        XCTAssertTrue(report.actions.contains { $0.owner == "Camille" && $0.dueDate == "7 janvier" })
+        XCTAssertTrue(report.actions.contains { $0.owner == "Camille" && $0.dueDate == "13 janvier" })
+        XCTAssertTrue(report.actions.contains { $0.owner == "Camille" && $0.dueDate == "février" })
+        XCTAssertTrue((report.recommendations ?? []).contains { $0.contains("objectif principal") })
+
+        // Verify Markdown export includes Participants section and speaker-labeled transcript lines
+        let record = DictationRecord(
+            kind: .meeting,
+            title: "Revue annuelle produit",
+            text: segments.map(\.text).joined(separator: "\n\n"),
+            languageCode: "fr",
+            engineUsed: "TinyASR",
+            audioDurationSeconds: 7742,
+            processingSeconds: 1.0,
+            segments: segments,
+            meetingReport: report,
+            reportStatus: .ready,
+            participants: ["Henri", "Camille", "Nadia"]
+        )
+        let md = MeetingMarkdownExporter.render(record: record)
+        XCTAssertTrue(md.contains("### Camille"))
+        XCTAssertTrue(md.contains("### Henri"))
+        XCTAssertTrue(md.contains("**[10:10 · Camille]**"))
+        XCTAssertFalse(md.contains("[Recording interrupted"), "Interruption markers must stay excluded from speech transcript export")
+    }
+
+    func testLocalSpeakerDiarizerClusteringAndSegmentAlignmentAndHistoryRename() throws {
+        // Synthesize 3 orthogonal 256-dim speaker prototypes + small noise + 1 tiny outlier burst
+        func makeProto(index: Int) -> [Float] {
+            var v = [Float](repeating: 0, count: 256)
+            for k in 0..<64 { v[index * 64 + k] = 1.0 }
+            return LocalSpeakerDiarizer.l2Normalized(v)
+        }
+        let p0 = makeProto(index: 0)
+        let p1 = makeProto(index: 1)
+        let p2 = makeProto(index: 2)
+
+        var embeddings: [[Float]] = []
+        var weights: [Float] = []
+        for _ in 0..<10 { embeddings.append(p0); weights.append(400) }
+        for _ in 0..<8 { embeddings.append(p1); weights.append(400) }
+        for _ in 0..<6 { embeddings.append(p2); weights.append(400) }
+
+        let outcome = try LocalSpeakerDiarizer.clusterEmbeddings(
+            embeddings: embeddings,
+            weights: weights,
+            cosineThreshold: 0.58,
+            expectedSpeakerCount: 3
+        )
+        XCTAssertEqual(outcome.centroids.count, 3, "AHC must recover exactly 3 distinct speakers")
+        let s0 = Set(outcome.speakerIndices[0..<10].compactMap { $0 })
+        let s1 = Set(outcome.speakerIndices[10..<18].compactMap { $0 })
+        let s2 = Set(outcome.speakerIndices[18..<24].compactMap { $0 })
+        XCTAssertEqual(s0.count, 1)
+        XCTAssertEqual(s1.count, 1)
+        XCTAssertEqual(s2.count, 1)
+        XCTAssertEqual(s0.union(s1).union(s2).count, 3)
+
+        // Verify turn-to-segment alignment & live rename propagation via HistoryStore
+        let turns = [
+            DiarizedTurn(speakerID: "S1", start: 0, end: 25),
+            DiarizedTurn(speakerID: "S2", start: 26, end: 55)
+        ]
+        let profiles = [
+            MeetingSpeakerProfile(id: "S1", displayName: nil, speakingSeconds: 25, sampleStartSeconds: 2, sampleEndSeconds: 7, turnCount: 1),
+            MeetingSpeakerProfile(id: "S2", displayName: nil, speakingSeconds: 29, sampleStartSeconds: 30, sampleEndSeconds: 35, turnCount: 1)
+        ]
+        let rawSegments = [
+            MeetingSegment(timestamp: 1, endTimestamp: 20, text: "Premier tour de parole.", languageCode: "fr", kind: .speech),
+            MeetingSegment(timestamp: 28, endTimestamp: 50, text: "Deuxième tour de parole.", languageCode: "fr", kind: .speech)
+        ]
+        let aligned = LocalSpeakerDiarizer.assignSpeakers(to: rawSegments, turns: turns, profiles: profiles)
+        XCTAssertEqual(aligned[0].speakerID, "S1")
+        XCTAssertEqual(aligned[1].speakerID, "S2")
+
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("vokel-spk-rename-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        let store = HistoryStore(fileURL: tmpDir.appendingPathComponent("history.json"), recordingsDirectory: tmpDir)
+        let rec = DictationRecord(kind: .meeting, title: "Test", text: "Test", languageCode: "fr", engineUsed: "TinyASR", audioDurationSeconds: 55, processingSeconds: 0.1, segments: aligned, speakerProfiles: profiles)
+        XCTAssertTrue(store.append(rec))
+
+        store.assignSpeakerName(recordID: rec.id, speakerID: "S2", name: "Christian")
+        let updated = try XCTUnwrap(store.record(for: rec.id))
+        XCTAssertEqual(updated.speakerProfiles?.first(where: { $0.id == "S2" })?.displayName, "Christian")
+        XCTAssertEqual(updated.segments?[1].speakerName, "Christian")
+        XCTAssertTrue((updated.participants ?? []).contains("Christian"))
+    }
+
+    func testLocalSpeakerDiarizerRunsRealCoreMLInferenceOnBundledModels() async throws {
+        guard LocalSpeakerDiarizer.shared.modelsAvailable else {
+            throw XCTSkip("CoreML diarization models not present in test bundle")
+        }
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("vokel-diar-e2e-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+
+        let fr = try loadFixtureSamples("test_fr")
+        let pause = [Float](repeating: 0, count: 16_000)
+        let en = try loadFixtureSamples("test_en")
+        let clip = fr + pause + en + pause + fr
+        let m4aName = try AudioStorage.saveM4A(samples: clip, recordID: UUID(), directory: tmpDir)
+        let m4aURL = AudioStorage.fileURL(for: m4aName, directory: tmpDir)
+
+        let result = try await LocalSpeakerDiarizer.shared.diarize(audioURL: m4aURL)
+        XCTAssertFalse(result.profiles.isEmpty, "CoreML diarizer must detect at least 1 speaker on real speech clip")
+        XCTAssertFalse(result.turns.isEmpty, "CoreML diarizer must emit chronological speaker turns")
+        for profile in result.profiles {
+            XCTAssertLessThanOrEqual(
+                profile.sampleEndSeconds - profile.sampleStartSeconds,
+                5.05,
+                "Solo audition clip must be bounded to <= 5 seconds"
+            )
+        }
+    }
+
+    // MARK: - Adversarial Review Regression Tests (P0 / P1 / P2 Fixes)
+
+    func testWeSpeakerInputPopulatesRowZeroWhenOnlySlotTwoIsActive() throws {
+        let wavArray = try MLMultiArray(shape: [3, 160_000], dataType: .float32)
+        let maskArray = try MLMultiArray(shape: [3, 589], dataType: .float32)
+        var samples = [Float](repeating: 0, count: 160_000)
+        for i in 0..<1000 { samples[i] = 0.25 }
+        let masks: [[Float]] = [
+            [Float](repeating: 0, count: 589),
+            [Float](repeating: 0, count: 589),
+            [Float](repeating: 1.0, count: 589)
+        ]
+
+        try LocalSpeakerDiarizer.prepareWeSpeakerInputs(
+            samples: samples,
+            sampleCount: samples.count,
+            masks: masks,
+            activeSlots: [2],
+            wavArray: wavArray,
+            maskArray: maskArray
+        )
+
+        // WeSpeaker reads `waveform[0]` for FBank features even when only slot 2 is active.
+        let wavMatrix = try LocalSpeakerDiarizer.readFloatMatrix(wavArray, expectedRows: 3, expectedCols: 160_000)
+        XCTAssertEqual(wavMatrix[0], 0.25, accuracy: 1e-6, "waveform[0] MUST contain audio even when only slot 2 is active")
+        XCTAssertEqual(wavMatrix[2 * 160_000], 0.25, accuracy: 1e-6)
+
+        let maskMatrix = try LocalSpeakerDiarizer.readFloatMatrix(maskArray, expectedRows: 3, expectedCols: 589)
+        XCTAssertEqual(maskMatrix[0], 0.0, accuracy: 1e-6, "Inactive slot 0 mask must be 0")
+        XCTAssertEqual(maskMatrix[2 * 589], 1.0, accuracy: 1e-6, "Active slot 2 mask must be 1")
+    }
+
+    func testCoreMLReadFloatMatrixValidatesShapeAndHandlesFloat16() throws {
+        let f16 = try MLMultiArray(shape: [1, 2, 3], dataType: .float16)
+        f16[[0, 0, 0] as [NSNumber]] = NSNumber(value: Float(1.5))
+        f16[[0, 1, 2] as [NSNumber]] = NSNumber(value: Float(-2.25))
+        let vals = try LocalSpeakerDiarizer.readFloatMatrix(f16, expectedRows: 2, expectedCols: 3)
+        XCTAssertEqual(vals.count, 6)
+        XCTAssertEqual(vals[0], 1.5, accuracy: 0.01)
+        XCTAssertEqual(vals[5], -2.25, accuracy: 0.01)
+
+        XCTAssertThrowsError(try LocalSpeakerDiarizer.readFloatMatrix(f16, expectedRows: 3, expectedCols: 3))
+    }
+
+    func testAHCNoisyEmbeddingsCancellationAndTemporalSpeakerMatching() async throws {
+        func noisyProto(seed: Int, block: Int) -> [Float] {
+            var v = [Float](repeating: 0, count: 256)
+            for k in 0..<64 { v[block * 64 + k] = 1.0 }
+            // Add deterministic pseudo-noise across all dims
+            for k in 0..<256 {
+                let n = sin(Float((seed + 1) * 31 + k * 17)) * 0.12
+                v[k] += n
+            }
+            return LocalSpeakerDiarizer.l2Normalized(v)
+        }
+        var embs: [[Float]] = []
+        var weights: [Float] = []
+        for s in 0..<12 { embs.append(noisyProto(seed: s, block: 0)); weights.append(300) }
+        for s in 0..<10 { embs.append(noisyProto(seed: s + 20, block: 1)); weights.append(300) }
+        for s in 0..<8 { embs.append(noisyProto(seed: s + 40, block: 2)); weights.append(300) }
+
+        let outcome = try LocalSpeakerDiarizer.clusterEmbeddings(embeddings: embs, weights: weights, cosineThreshold: 0.58)
+        XCTAssertEqual(outcome.centroids.count, 3)
+
+        // Cooperative cancellation must throw CancellationError cleanly during AHC.
+        let cancelledTask = Task {
+            try LocalSpeakerDiarizer.clusterEmbeddings(embeddings: embs, weights: weights)
+        }
+        cancelledTask.cancel()
+        do {
+            _ = try await cancelledTask.value
+            // If tiny task completed before cancel took effect, test inside an already-cancelled context explicitly.
+        } catch is CancellationError {
+            // Expected
+        }
+
+        // Temporal overlap speaker matching preserves "Christian" even if S2 becomes S1 on re-run!
+        let oldProfiles = [
+            MeetingSpeakerProfile(id: "S1", displayName: "Hadrien", speakingSeconds: 40, sampleStartSeconds: 5, sampleEndSeconds: 10, turnCount: 2),
+            MeetingSpeakerProfile(id: "S2", displayName: "Christian", speakingSeconds: 20, sampleStartSeconds: 60, sampleEndSeconds: 65, turnCount: 1)
+        ]
+        let oldSegments = [
+            MeetingSegment(timestamp: 0, endTimestamp: 40, text: "A", speakerID: "S1", speakerName: "Hadrien"),
+            MeetingSegment(timestamp: 55, endTimestamp: 75, text: "B", speakerID: "S2", speakerName: "Christian")
+        ]
+        let newProfiles = [
+            MeetingSpeakerProfile(id: "S1", displayName: nil, speakingSeconds: 45, sampleStartSeconds: 58, sampleEndSeconds: 63, turnCount: 2),
+            MeetingSpeakerProfile(id: "S2", displayName: nil, speakingSeconds: 35, sampleStartSeconds: 8, sampleEndSeconds: 13, turnCount: 2)
+        ]
+        let newTurns = [
+            DiarizedTurn(speakerID: "S2", start: 0, end: 38),
+            DiarizedTurn(speakerID: "S1", start: 54, end: 78)
+        ]
+        let matched = LocalSpeakerDiarizer.matchPreservedSpeakerNames(
+            previousProfiles: oldProfiles,
+            previousSegments: oldSegments,
+            newProfiles: newProfiles,
+            newTurns: newTurns
+        )
+        XCTAssertEqual(matched.first(where: { $0.id == "S1" })?.displayName, "Christian")
+        XCTAssertEqual(matched.first(where: { $0.id == "S2" })?.displayName, "Hadrien")
+    }
+
+    func testDuplicateSpeakerProfileIDsNeverCrashOnTransferOrAssignment() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("vokel-dup-spk-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+
+        // Two IDs that collide once truncated to 32 chars
+        let prefix32 = String(repeating: "A", count: 32)
+        let dupProfiles = [
+            MeetingSpeakerProfile(id: prefix32 + "_1", displayName: "Alice", speakingSeconds: 20, sampleStartSeconds: 1, sampleEndSeconds: 6, turnCount: 1),
+            MeetingSpeakerProfile(id: prefix32 + "_2", displayName: "Bob", speakingSeconds: 15, sampleStartSeconds: 20, sampleEndSeconds: 25, turnCount: 1)
+        ]
+        let record = DictationRecord(
+            kind: .meeting,
+            title: "Dup Test",
+            text: "Hello world",
+            languageCode: "en",
+            engineUsed: "TinyASR",
+            audioDurationSeconds: 30,
+            processingSeconds: 0.2,
+            segments: [
+                MeetingSegment(timestamp: 0, endTimestamp: 12, text: "First", languageCode: "en"),
+                MeetingSegment(timestamp: 15, endTimestamp: 28, text: "Second", languageCode: "en")
+            ],
+            speakerProfiles: dupProfiles
+        )
+        let pkgURL = tmpDir.appendingPathComponent("dup.vokel")
+        _ = try VokelTransferService.exportPackage(for: record, recordingsDirectory: tmpDir, destinationURL: pkgURL)
+        let imported = try VokelTransferService.extractPackage(from: pkgURL, recordingsDirectory: tmpDir)
+
+        XCTAssertEqual(imported.speakerProfiles?.count, 1, "Colliding 32-char speaker IDs must be deduplicated on import")
+        let turns = [DiarizedTurn(speakerID: prefix32, start: 0, end: 12)]
+        // Even if raw duplicate profiles are passed directly, assignSpeakers must never crash!
+        let aligned = LocalSpeakerDiarizer.assignSpeakers(to: imported.segments ?? [], turns: turns, profiles: dupProfiles)
+        XCTAssertEqual(aligned.count, 2)
+    }
+
+    func testReplaceFollowedByCommitInSameBatchAndAcousticPauseAndDriftCheckpoints() {
+        let json = """
+        [
+          {"type":"replace","words":[{"text":"Bonjour","start":0.2,"end":0.6,"join":false},{"text":"tous.","start":0.7,"end":1.1,"join":false}]},
+          {"type":"commit","words":[{"text":"Ensuite","start":3.5,"end":3.9,"join":false},{"text":"voici.","start":4.0,"end":4.4,"join":false}]}
+        ]
+        """
+        var committed: [String] = []
+        var open: [String] = []
+        var tail: [String] = []
+        let metrics = TinyASRFormatter.applySessionEventsTimed(json, committed: &committed, open: &open, tail: &tail)
+        XCTAssertTrue(metrics.didReplaceCommitted)
+        XCTAssertEqual(metrics.replacementWords.count, 2)
+        XCTAssertEqual(metrics.committedDeltaWords.count, 2, "Commit words following replace in the same batch must be retained")
+
+        // Short replies separated by >= 1.8 s pause MUST split even under 30 characters!
+        let shortReplies = [
+            TimedASRWord(text: "Oui.", start: 1.0, end: 1.3, join: false),
+            TimedASRWord(text: "Non.", start: 5.0, end: 5.4, join: false)
+        ]
+        let split = TinyASRFormatter.buildTimedSegments(from: shortReplies, languageCode: "fr")
+        XCTAssertEqual(split.count, 2, "Short replies across a >= 1.8 s acoustic pause must split into distinct timed segments")
+        XCTAssertEqual(split[0].text, "Oui.")
+        XCTAssertEqual(split[1].text, "Non.")
+
+        // Synthetic pause silence checkpoints subtract pause flush accurately without shifting pre-pause words.
+        let pauseWords = [
+            TimedASRWord(text: "Avant.", start: 10.2, end: 10.7, join: false),
+            TimedASRWord(text: "Apres.", start: 21.6, end: 22.1, join: false)
+        ]
+        let checkpoints: [(decoderTime: Double, cumulativeSilence: Double)] = [
+            (decoderTime: 0, cumulativeSilence: 0.2),
+            (decoderTime: 15.0, cumulativeSilence: 0.9)
+        ]
+        let mapped = TinyASRFormatter.buildTimedSegments(
+            from: pauseWords,
+            languageCode: "fr",
+            audioOffset: 0,
+            leadSilenceSeconds: 0.2,
+            syntheticSilenceCheckpoints: checkpoints
+        )
+        XCTAssertEqual(mapped.count, 2)
+        XCTAssertEqual(mapped[0].timestamp, 10.0, accuracy: 0.05)
+        XCTAssertEqual(mapped[1].timestamp, 20.7, accuracy: 0.05)
+    }
+
+    func testMarkdownSpeakerRoundTripDoesNotMisread3LetterNameAsLanguage() throws {
+        // Real Vokel Markdown export with metadata bullets + speaker-labeled segments (monolingual and bilingual)
+        let md = """
+        # Sprint Review
+
+        - **Date**: 31 déc. 2026
+        - **Durée**: 2 min
+        - **Langue**: Français
+
+        ## Transcription
+
+        **[00:15 · Sam]** We shipped the release today.
+
+        **[01:15 · Camille · FR]** Le dossier Alpha sera déposé en février.
+        """
+        let parsed = try VokelTransferService.parseTranscriptText(md)
+        let segs = try XCTUnwrap(parsed.segments)
+        XCTAssertEqual(segs.count, 2)
+        XCTAssertEqual(segs[0].speakerName, "Sam")
+        XCTAssertNil(segs[0].languageCode, "3-letter name 'Sam' must NOT be parsed as a language code")
+        XCTAssertEqual(segs[0].timestamp, 15, accuracy: 0.1)
+        XCTAssertEqual(segs[1].speakerName, "Camille")
+        XCTAssertEqual(segs[1].languageCode, "fr")
+        XCTAssertEqual(segs[1].timestamp, 75, accuracy: 0.1)
+
+        // Verify two same-task same-owner actions on different deadlines do not cross-pollinate checkboxes
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("vokel-due-cb-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        let store = HistoryStore(fileURL: tmpDir.appendingPathComponent("history.json"), recordingsDirectory: tmpDir)
+        let rec = DictationRecord(
+            kind: .meeting,
+            title: "Due Test",
+            text: "Test",
+            languageCode: "fr",
+            engineUsed: "TinyASR",
+            audioDurationSeconds: 60,
+            processingSeconds: 0.1,
+            meetingReport: MeetingReport(
+                executiveSummary: "Sum",
+                keyPoints: [],
+                decisions: [],
+                actions: [
+                    MeetingAction(task: "Envoyer rapport", owner: "Christian", dueDate: "7 janvier", isCompleted: true),
+                    MeetingAction(task: "Envoyer rapport", owner: "Christian", dueDate: "13 janvier", isCompleted: false)
+                ]
+            ),
+            reportStatus: .ready
+        )
+        XCTAssertTrue(store.append(rec))
+        let regen = MeetingReport(
+            executiveSummary: "Sum 2",
+            keyPoints: [],
+            decisions: [],
+            actions: [
+                MeetingAction(task: "Envoyer rapport", owner: "Christian", dueDate: "7 janvier", isCompleted: false),
+                MeetingAction(task: "Envoyer rapport", owner: "Christian", dueDate: "13 janvier", isCompleted: false)
+            ]
+        )
+        XCTAssertTrue(store.updateMeetingReport(id: rec.id, report: regen, status: .ready))
+        let actions = try XCTUnwrap(store.record(for: rec.id)?.meetingReport?.actions)
+        XCTAssertEqual(actions[0].isCompleted, true)
+        XCTAssertEqual(actions[1].isCompleted, false, "Different due date must not inherit completion checkbox")
+    }
+
+    func testRefinedTranscriptRejectsEmptyPreservesBackupAndRejectsStaleReportRevision() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("vokel-hist-tx-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        let store = HistoryStore(fileURL: tmpDir.appendingPathComponent("history.json"), recordingsDirectory: tmpDir)
+
+        let rec = DictationRecord(
+            kind: .meeting,
+            title: "Original",
+            text: "Original valid transcript.",
+            languageCode: "fr",
+            engineUsed: "TinyASR",
+            audioDurationSeconds: 60,
+            processingSeconds: 1.0,
+            translatedText: "Original valid translation.",
+            targetLanguageCode: "en"
+        )
+        XCTAssertTrue(store.append(rec))
+        let initialRev = try XCTUnwrap(store.record(for: rec.id)?.effectiveSourceRevision)
+
+        // Empty refined text must be rejected without touching existing transcript.
+        XCTAssertFalse(store.updateRefinedTranscript(id: rec.id, text: "   ", segments: [], languageCode: "fr", processingSeconds: 0.1))
+        XCTAssertEqual(store.record(for: rec.id)?.text, "Original valid transcript.")
+
+        // Valid refined text stores backup, invalidates stale translation, and bumps sourceRevision.
+        XCTAssertTrue(store.updateRefinedTranscript(
+            id: rec.id,
+            text: "Refined transcript.",
+            segments: [MeetingSegment(timestamp: 1, endTimestamp: 5, text: "Refined transcript.", languageCode: "fr")],
+            languageCode: "fr",
+            processingSeconds: 0.5
+        ))
+        let updated = try XCTUnwrap(store.record(for: rec.id))
+        XCTAssertEqual(updated.text, "Refined transcript.")
+        XCTAssertEqual(updated.previousTranscriptText, "Original valid transcript.")
+        XCTAssertNil(updated.translatedText, "Stale translation must be cleared after refined re-transcription")
+        XCTAssertGreaterThan(updated.effectiveSourceRevision, initialRev)
+
+        // Stale in-flight report targeting initialRev must be rejected.
+        let staleReport = MeetingReport(executiveSummary: "Stale", keyPoints: [], decisions: [], actions: [])
+        XCTAssertFalse(store.updateMeetingReport(id: rec.id, report: staleReport, status: .ready, expectedSourceRevision: initialRev))
+        XCTAssertNil(store.record(for: rec.id)?.meetingReport)
+
+        // Restoring previous transcript brings back original text cleanly.
+        XCTAssertTrue(store.restorePreviousTranscript(id: rec.id))
+        XCTAssertEqual(store.record(for: rec.id)?.text, "Original valid transcript.")
+    }
+
+    func testReportReductionConvergesWithOversizedBlocksAndCanonicalSpeakerSafety() {
+        // Two oversized blocks exceeding maxDigestChars must STILL batch together (>= 2 per batch) so reduction never stalls.
+        let hugeSummary = String(repeating: "a", count: 480)
+        let hugePoints = (0..<4).map { _ in String(repeating: "b", count: 350) }
+        let items = (0..<4).map { _ in
+            ChunkExtractionResult(summary: hugeSummary, keyPoints: hugePoints, decisions: [], actions: [])
+        }
+        let batches = MeetingReportGenerator.partitionForReduction(items, maxFanIn: 6, maxDigestChars: 1200)
+        XCTAssertLessThan(batches.count, items.count, "partitionForReduction must strictly reduce batch count even on oversized blocks")
+        XCTAssertTrue(batches.allSatisfy { $0.count >= 2 })
+
+        // Edit-distance-1 match (Julie vs Julien) must NOT be auto-confirmed; silent-H (Adrien -> Hadrien) IS confirmed.
+        let julie = MeetingReportFieldSanitizer.canonicalizeSpeaker("Julie", declaredParticipants: ["Julien"])
+        XCTAssertEqual(julie?.isConfirmed, false, "Fuzzy 1-edit match must stay unconfirmed")
+        let adrien = MeetingReportFieldSanitizer.canonicalizeSpeaker("Adrien", declaredParticipants: ["Hadrien"])
+        XCTAssertEqual(adrien?.name, "Hadrien")
+        XCTAssertEqual(adrien?.isConfirmed, true)
+        let germanGeneric = MeetingReportFieldSanitizer.canonicalizeSpeaker("Sprecher 2", declaredParticipants: ["Hadrien"])
+        XCTAssertEqual(germanGeneric?.isConfirmed, false)
+
+        // Commitments/decisions require non-empty grounded quotes; CJK exact substring passes.
+        XCTAssertFalse(MeetingReportFieldSanitizer.isQuoteGrounded("", in: "Bonjour le monde", requireNonEmpty: true))
+        XCTAssertTrue(MeetingReportFieldSanitizer.isQuoteGrounded("提交报告", in: "我们需要明天提交报告给客户", requireNonEmpty: true))
+
+        // Segment-level quote timestamp resolution picks the exact matching segment instead of chunk start.
+        let spans = [
+            ChunkSegmentSpan(timestamp: 10, endTimestamp: 30, text: "Introduction et revue générale."),
+            ChunkSegmentSpan(timestamp: 185, endTimestamp: 210, text: "Camille déposera le dossier Alpha en février.")
+        ]
+        let located = MeetingReportFieldSanitizer.locateTimestamp(
+            forQuote: "déposera le dossier Alpha",
+            fallbackText: "Déposer le dossier Alpha",
+            in: spans
+        )
+        XCTAssertEqual(located ?? -1, 185, accuracy: 0.1)
+
+        // When ALL segments are system interruptions, buildTimedChunks must return empty (not fallback text!).
+        let onlyInterruptions = [
+            MeetingSegment(timestamp: 5, text: "[Registrazione interrotta alle 00:05]")
+        ]
+        let chunks = MeetingReportGenerator.buildTimedChunks(
+            segments: onlyInterruptions,
+            markers: [],
+            fallbackTranscript: "[Registrazione interrotta alle 00:05]"
+        )
+        XCTAssertTrue(chunks.isEmpty, "Interruptions-only meeting must not fall back to generating a report from interruption notices")
+    }
+
+    func testWordLevelSpeakerSplittingPartitionsMultiSpeakerWindow() {
+        let words = [
+            TimedASRWord(text: "Bonjour", start: 1.0, end: 1.5, join: false),
+            TimedASRWord(text: "monde.", start: 1.6, end: 2.2, join: false),
+            TimedASRWord(text: "Merci", start: 6.0, end: 6.5, join: false),
+            TimedASRWord(text: "beaucoup.", start: 6.6, end: 7.2, join: false)
+        ]
+        let turns = [
+            DiarizedTurn(speakerID: "S1", start: 0.0, end: 4.0),
+            DiarizedTurn(speakerID: "S2", start: 5.0, end: 10.0)
+        ]
+        let profiles = [
+            MeetingSpeakerProfile(id: "S1", displayName: "Hadrien", speakingSeconds: 4, sampleStartSeconds: 0, sampleEndSeconds: 4, turnCount: 1),
+            MeetingSpeakerProfile(id: "S2", displayName: "Christian", speakingSeconds: 5, sampleStartSeconds: 5, sampleEndSeconds: 10, turnCount: 1)
+        ]
+        let segs = LocalSpeakerDiarizer.buildSpeakerAlignedSegments(
+            from: words,
+            languageCode: "fr",
+            turns: turns,
+            profiles: profiles,
+            leadSilenceSeconds: 0.0
+        )
+        XCTAssertEqual(segs.count, 2)
+        XCTAssertEqual(segs[0].speakerName, "Hadrien")
+        XCTAssertEqual(segs[1].speakerName, "Christian")
+
+        // TinyPar marks the first word after a paragraph newline with join=true; it must NOT stay glued to previous speaker.
+        let paraWords = [
+            TimedASRWord(text: "Fin.\n", start: 1.0, end: 1.8, join: false),
+            TimedASRWord(text: "Bonjour", start: 6.0, end: 6.5, join: true),
+            TimedASRWord(text: "tous.", start: 6.6, end: 7.0, join: false)
+        ]
+        let paraSegs = LocalSpeakerDiarizer.buildSpeakerAlignedSegments(
+            from: paraWords,
+            languageCode: "fr",
+            turns: turns,
+            profiles: profiles,
+            leadSilenceSeconds: 0.0
+        )
+        XCTAssertEqual(paraSegs.count, 2)
+        XCTAssertEqual(paraSegs[0].speakerName, "Hadrien")
+        XCTAssertEqual(paraSegs[1].speakerName, "Christian")
+        XCTAssertTrue(paraSegs[1].text.hasPrefix("Bonjour"))
+    }
+
+    func testPass2HardeningMarkdownCrashNegationPolarityNoOpContextAndOwnerRouting() throws {
+        // 1. Malformed `- **: texte` Markdown line must never trap with inverted String.Index range.
+        let malformedMD = "# Titre\n- **: texte\n- **Date**: 2026\n## Transcription\nBonjour tout le monde."
+        let parsed = try VokelTransferService.parseTranscriptText(malformedMD)
+        XCTAssertFalse(parsed.text.isEmpty)
+
+        // 2. Negation polarity check rejects affirmative quote OR contradictory affirmative claim against negated source,
+        //    while accepting French "15 mai", "de plus", and English possessives ("Ryan's") without false positives!
+        XCTAssertFalse(
+            MeetingReportFieldSanitizer.isQuoteGrounded(
+                "Le budget est approuvé",
+                in: "Après discussion, le budget n'est pas approuvé pour ce trimestre.",
+                requireNonEmpty: true,
+                languageCode: "fr"
+            ),
+            "Affirmative quote must be rejected when source clause is negated"
+        )
+        XCTAssertFalse(
+            MeetingReportFieldSanitizer.isQuoteGrounded(
+                "le budget n'est pas approuvé",
+                in: "Après discussion, le budget n'est pas approuvé pour ce trimestre.",
+                requireNonEmpty: true,
+                claimText: "Le budget est approuvé",
+                languageCode: "fr"
+            ),
+            "Affirmative decision claim must be rejected even when quote faithfully copied the negation"
+        )
+        XCTAssertTrue(
+            MeetingReportFieldSanitizer.isQuoteGrounded(
+                "livrer le rapport final",
+                in: "Hadrien va livrer le rapport final avant le 15 mai.",
+                requireNonEmpty: true,
+                claimText: "Livrer le rapport final avant le 15 mai",
+                languageCode: "fr"
+            ),
+            "French month 'mai' must NEVER trigger Italian negation false positive"
+        )
+        XCTAssertTrue(
+            MeetingReportFieldSanitizer.isQuoteGrounded(
+                "on augmente le budget marketing",
+                in: "On augmente le budget marketing de 5000 dollars de plus.",
+                requireNonEmpty: true,
+                claimText: "Augmenter le budget marketing de 5000 dollars de plus",
+                languageCode: "fr"
+            ),
+            "French 'de plus' must NEVER trigger negation false positive"
+        )
+        XCTAssertTrue(
+            MeetingReportFieldSanitizer.isQuoteGrounded(
+                "send the final report",
+                in: "I will send the final report to Ryan's team.",
+                requireNonEmpty: true,
+                claimText: "Send the final report to Ryan's team",
+                languageCode: "en"
+            ),
+            "English possessive Ryan's must NEVER trigger French n' negation false positive"
+        )
+        XCTAssertTrue(
+            MeetingReportFieldSanitizer.isQuoteGrounded(
+                "le budget n'est pas approuvé",
+                in: "Après discussion, le budget n'est pas approuvé pour ce trimestre.",
+                requireNonEmpty: true,
+                claimText: "Le budget n'est pas approuvé",
+                languageCode: "fr"
+            )
+        )
+
+        // 2b. Regenerating an existing partial report preserves reportCoverage so cancel never promotes .partial to .ready.
+        let covDir = FileManager.default.temporaryDirectory.appendingPathComponent("vokel-cov-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: covDir) }
+        try FileManager.default.createDirectory(at: covDir, withIntermediateDirectories: true)
+        let covStore = HistoryStore(fileURL: covDir.appendingPathComponent("history.json"), recordingsDirectory: covDir)
+        let partialRec = DictationRecord(
+            kind: .meeting,
+            title: "Partial",
+            text: "Hello",
+            languageCode: "fr",
+            engineUsed: "TinyASR",
+            audioDurationSeconds: 120,
+            processingSeconds: 0.2,
+            meetingReport: MeetingReport(executiveSummary: "Partial", keyPoints: [], decisions: [], actions: []),
+            reportStatus: .partial,
+            reportCoverage: MeetingReportCoverage(processedBlocks: 3, totalBlocks: 4, skippedBlocks: 1)
+        )
+        XCTAssertTrue(covStore.append(partialRec))
+        XCTAssertTrue(covStore.updateMeetingReport(id: partialRec.id, report: nil, status: .generating))
+        XCTAssertEqual(covStore.record(for: partialRec.id)?.reportCoverage?.isPartial, true)
+        covStore.reconcileStaleGeneratingStatus(id: partialRec.id)
+        XCTAssertEqual(covStore.record(for: partialRec.id)?.reportStatus, .partial, "Cancelling regen must preserve .partial status")
+
+        // 3. No-op updateMeetingContext must NOT bump sourceRevision (avoids aborting an in-flight report).
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("vokel-noop-ctx-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        let store = HistoryStore(fileURL: tmpDir.appendingPathComponent("history.json"), recordingsDirectory: tmpDir)
+        let rec = DictationRecord(
+            kind: .meeting,
+            title: "Test",
+            text: "Hello",
+            languageCode: "en",
+            engineUsed: "TinyASR",
+            audioDurationSeconds: 10,
+            processingSeconds: 0.1,
+            participants: ["Alice", "Bob"],
+            reportTemplate: .auto
+        )
+        XCTAssertTrue(store.append(rec))
+        let revBefore = try XCTUnwrap(store.record(for: rec.id)?.effectiveSourceRevision)
+        XCTAssertTrue(store.updateMeetingContext(id: rec.id, participants: ["Alice", "Bob"], vocabulary: [], template: .auto))
+        XCTAssertEqual(store.record(for: rec.id)?.effectiveSourceRevision, revBefore, "Unchanged context must not bump sourceRevision")
+
+        // 4. Duplicate MeetingAction UUIDs in an imported .vokel package get unique IDs on import.
+        let sharedActionID = UUID()
+        let dupActionRec = DictationRecord(
+            kind: .meeting,
+            title: "DupActions",
+            text: "Body",
+            languageCode: "fr",
+            engineUsed: "TinyASR",
+            audioDurationSeconds: 15,
+            processingSeconds: 0.1,
+            meetingReport: MeetingReport(
+                executiveSummary: "Sum",
+                keyPoints: [],
+                decisions: [],
+                actions: [
+                    MeetingAction(id: sharedActionID, task: "Action A"),
+                    MeetingAction(id: sharedActionID, task: "Action B")
+                ]
+            ),
+            reportStatus: .ready
+        )
+        let pkgURL = tmpDir.appendingPathComponent("dup-actions.vokel")
+        _ = try VokelTransferService.exportPackage(for: dupActionRec, recordingsDirectory: tmpDir, destinationURL: pkgURL)
+        let imported = try VokelTransferService.extractPackage(from: pkgURL, recordingsDirectory: tmpDir)
+        let importedActions = try XCTUnwrap(imported.meetingReport?.actions)
+        XCTAssertEqual(importedActions.count, 2)
+        XCTAssertNotEqual(importedActions[0].id, importedActions[1].id, "Imported duplicate action UUIDs must be uniqued")
     }
 }

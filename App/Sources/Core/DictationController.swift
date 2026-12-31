@@ -542,9 +542,9 @@ final class DictationController {
     }
 
     func startRecording() async {
-        guard !MeetingController.shared.isActive else { return }
-        guard !isTranscribingImportedAudio else {
-            showFeedback(L10n.tr("transfer.error.recording_active"))
+        guard !MeetingController.shared.isBusyStartingOrActive else { return }
+        guard !isTranscribingImportedAudio && !MeetingController.shared.isRetranscribingAudio else {
+            showFeedback(L10n.tr("diarization.error.asr_busy"))
             return
         }
         guard phase == .idle || { if case .error = phase { return true } else { return false } }() else { return }
@@ -1249,6 +1249,21 @@ final class DictationController {
         }
     }
 
+    /// Synchronizes the active Dictate editor buffer if its backing history record was updated
+    /// externally (e.g. post-meeting refined re-transcription or transcript restore), preventing
+    /// stale debounced edits or in-flight translations from overwriting the updated transcript.
+    func syncActiveRecordAfterExternalUpdate(recordID: UUID) {
+        guard activeRecordID == recordID, let updated = history.record(for: recordID) else { return }
+        editPersistTask?.cancel()
+        retranslateTask?.cancel()
+        editRevision += 1
+        continuation.clear()
+        isProgrammaticEdit = true
+        transcript = updated.text
+        translatedTranscript = updated.translatedText ?? ""
+        isProgrammaticEdit = false
+    }
+
     func userDidEditTranscript(_ updated: String) {
         guard !isProgrammaticEdit else { return }
         editRevision += 1
@@ -1444,6 +1459,8 @@ final class DictationController {
         let needsLocalASR = hasAudio && !hasTranscript && transcribeAudioIfNoTranscript
         if needsLocalASR {
             guard !isLiveCaptureActive
+                    && !MeetingController.shared.isBusyStartingOrActive
+                    && !MeetingController.shared.isRetranscribingAudio
                     && phase == .idle
                     && !KeyboardSessionServer.shared.isActiveOrArming
                     && !isTranscribingImportedAudio else {
@@ -1493,6 +1510,8 @@ final class DictationController {
         if needsLocalASR, let storedAudioFilename {
             // Re-verify mutual exclusion right before acquiring TinyASR after the audio copy await.
             guard !isLiveCaptureActive
+                    && !MeetingController.shared.isBusyStartingOrActive
+                    && !MeetingController.shared.isRetranscribingAudio
                     && phase == .idle
                     && !KeyboardSessionServer.shared.isActiveOrArming
                     && !isTranscribingImportedAudio else {

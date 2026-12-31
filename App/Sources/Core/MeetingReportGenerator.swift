@@ -19,10 +19,73 @@ enum MeetingReportError: LocalizedError, Equatable {
         case .safetyFiltered:
             return L10n.tr("error.meeting.safety_filtered")
         case .contextExceeded:
-            return L10n.tr("error.meeting.safety_filtered")
+            return L10n.tr("error.meeting.context_exceeded")
         case .rateLimited:
             return L10n.tr("error.meeting.rate_limited")
         }
+    }
+}
+
+enum MeetingFactKind: String, Codable, Equatable, Sendable {
+    case achievement
+    case objective
+    case commitment
+    case decision
+    case recommendation
+    case topic
+
+    init(rawNormalized raw: String) {
+        let key = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en"))
+        switch key {
+        case "achievement", "realisation", "accomplishment", "bilan", "past":
+            self = .achievement
+        case "objective", "objectif", "goal", "plan":
+            self = .objective
+        case "commitment", "engagement", "action", "task", "todo":
+            self = .commitment
+        case "decision", "agreed":
+            self = .decision
+        case "recommendation", "recommandation", "advice", "conseil":
+            self = .recommendation
+        default:
+            self = .topic
+        }
+    }
+}
+
+struct MeetingFact: Codable, Equatable, Sendable {
+    let kind: MeetingFactKind
+    let speaker: String?
+    let speakerConfirmed: Bool
+    let owner: String?
+    let ownerConfirmed: Bool
+    let text: String
+    let dueDate: String?
+    let evidenceQuote: String?
+    let timestamp: TimeInterval?
+
+    init(
+        kind: MeetingFactKind,
+        speaker: String? = nil,
+        speakerConfirmed: Bool = true,
+        owner: String? = nil,
+        ownerConfirmed: Bool = true,
+        text: String,
+        dueDate: String? = nil,
+        evidenceQuote: String? = nil,
+        timestamp: TimeInterval? = nil
+    ) {
+        self.kind = kind
+        self.speaker = speaker
+        self.speakerConfirmed = speakerConfirmed
+        self.owner = owner
+        self.ownerConfirmed = ownerConfirmed
+        self.text = text
+        self.dueDate = dueDate
+        self.evidenceQuote = evidenceQuote
+        self.timestamp = timestamp
     }
 }
 
@@ -31,6 +94,30 @@ struct ChunkExtractionResult: Sendable, Equatable {
     let keyPoints: [String]
     let decisions: [String]
     let actions: [MeetingAction]
+    let facts: [MeetingFact]
+    let activeSpeakers: [String]
+
+    init(
+        summary: String,
+        keyPoints: [String],
+        decisions: [String],
+        actions: [MeetingAction],
+        facts: [MeetingFact] = [],
+        activeSpeakers: [String] = []
+    ) {
+        self.summary = summary
+        self.keyPoints = keyPoints
+        self.decisions = decisions
+        self.actions = actions
+        self.facts = facts
+        self.activeSpeakers = activeSpeakers
+    }
+}
+
+struct ChunkSegmentSpan: Sendable, Equatable {
+    let timestamp: Double
+    let endTimestamp: Double?
+    let text: String
 }
 
 struct TimedTranscriptChunk: Sendable, Equatable {
@@ -38,6 +125,27 @@ struct TimedTranscriptChunk: Sendable, Equatable {
     let startTime: Double?
     let endTime: Double?
     let markersContext: String
+    let speakerLabels: [String]
+    let segmentSpans: [ChunkSegmentSpan]
+    let hasUnlabeledSpeech: Bool
+
+    init(
+        text: String,
+        startTime: Double?,
+        endTime: Double?,
+        markersContext: String,
+        speakerLabels: [String] = [],
+        segmentSpans: [ChunkSegmentSpan] = [],
+        hasUnlabeledSpeech: Bool = false
+    ) {
+        self.text = text
+        self.startTime = startTime
+        self.endTime = endTime
+        self.markersContext = markersContext
+        self.speakerLabels = speakerLabels
+        self.segmentSpans = segmentSpans
+        self.hasUnlabeledSpeech = hasUnlabeledSpeech
+    }
 }
 
 struct MeetingReportGenerationResult: Sendable, Equatable {
@@ -52,57 +160,564 @@ protocol MeetingSummarizerBackend: Sendable {
         markersContext: String,
         languageCode: String
     ) async throws -> ChunkExtractionResult
+    func extractChunk(
+        text: String,
+        markersContext: String,
+        title: String?,
+        participants: [String],
+        previousContext: String?,
+        languageCode: String
+    ) async throws -> ChunkExtractionResult
+    func synthesizeParticipant(
+        name: String,
+        isConfirmed: Bool,
+        facts: [MeetingFact],
+        languageCode: String
+    ) async throws -> ParticipantSummary
     func synthesizeFinal(
         title: String?,
         chunkResults: [ChunkExtractionResult],
         markersContext: String,
         languageCode: String
     ) async throws -> MeetingReport
+    func synthesizeFinal(
+        title: String?,
+        chunkResults: [ChunkExtractionResult],
+        participantSummaries: [ParticipantSummary],
+        markersContext: String,
+        languageCode: String,
+        longMeeting: Bool
+    ) async throws -> MeetingReport
+}
+
+extension MeetingSummarizerBackend {
+    func extractChunk(
+        text: String,
+        markersContext: String,
+        title: String?,
+        participants: [String],
+        previousContext: String?,
+        languageCode: String
+    ) async throws -> ChunkExtractionResult {
+        try await extractChunk(text: text, markersContext: markersContext, languageCode: languageCode)
+    }
+
+    func synthesizeParticipant(
+        name: String,
+        isConfirmed: Bool,
+        facts: [MeetingFact],
+        languageCode: String
+    ) async throws -> ParticipantSummary {
+        MeetingReportFieldSanitizer.deterministicParticipantSummary(
+            name: name,
+            isConfirmed: isConfirmed,
+            facts: facts
+        )
+    }
+
+    func synthesizeFinal(
+        title: String?,
+        chunkResults: [ChunkExtractionResult],
+        participantSummaries: [ParticipantSummary],
+        markersContext: String,
+        languageCode: String,
+        longMeeting: Bool
+    ) async throws -> MeetingReport {
+        try await synthesizeFinal(
+            title: title,
+            chunkResults: chunkResults,
+            markersContext: markersContext,
+            languageCode: languageCode
+        )
+    }
+}
+
+/// Deterministic hygiene utilities preventing placeholder leaks (`non spécifié`, `N/A`),
+/// call-logistics noise, hallucinated facts, and task suffix pollution.
+enum MeetingReportFieldSanitizer {
+    private static let placeholderTokens: Set<String> = [
+        "", "non specifie", "non precise", "non assigne", "non defini", "non mentionne",
+        "non indique", "inconnu", "inconnue", "aucun", "aucune", "pas de date", "sans date",
+        "sans echeance", "personne", "unknown", "unspecified", "not specified", "not mentioned",
+        "unassigned", "none", "n/a", "na", "null", "nil", "tbd", "no owner", "no date",
+        "no especificado", "sin especificar", "desconocido", "ninguno",
+        "nicht angegeben", "unbekannt", "keiner", "keine",
+        "non specificato", "sconosciuto", "nessuno",
+        "nao especificado", "desconhecido", "nenhum"
+    ]
+
+    private static let trailingPlaceholderPatterns: [String] = [
+        #"\s*[\(\[]\s*(?:non\s+sp[ée]cifi[ée]|non\s+pr[ée]cis[ée]|non\s+assign[ée]|inconnu[e]?|unknown|unspecified|not\s+specified|unassigned|n/a|none|no\s+especificado|nicht\s+angegeben|non\s+specificato|n[ãa]o\s+especificado)\s*[\)\]]"#,
+    ]
+
+    private static let logisticsPhrases: [String] = [
+        "relancer mon navigateur", "recuperer un navigateur", "redemarrer mon navigateur",
+        "tu m'entends", "vous m'entendez", "can you hear me", "partager mon ecran",
+        "je vois ton ecran", "share my screen", "recording interrupted", "enregistrement interrompu"
+    ]
+
+    static func cleanOptionalField(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'()[]")))
+        guard !trimmed.isEmpty else { return nil }
+        let folded = trimmed.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "fr"))
+        if placeholderTokens.contains(folded) {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static let genericSpeakerPrefixes: [String] = [
+        "locuteur", "speaker", "intervenant", "participant", "interlocuteur",
+        "interlocutor", "sprecher", "teilnehmer", "interlocutore", "oratore",
+        "falante", "palestrante", "participante"
+    ]
+
+    static func cleanTaskText(_ raw: String, owner: String?, dueDate: String?) -> String {
+        var result = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var changed = true
+        var guardRounds = 0
+        while changed && guardRounds < 6 {
+            changed = false
+            guardRounds += 1
+            let before = result
+            for pattern in trailingPlaceholderPatterns {
+                if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                    let range = NSRange(result.startIndex..<result.endIndex, in: result)
+                    result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: "")
+                }
+            }
+            if let owner, !owner.isEmpty {
+                let escaped = NSRegularExpression.escapedPattern(for: owner)
+                if let regex = try? NSRegularExpression(pattern: #"\s*[\(\[]\s*\#(escaped)\s*[\)\]]\s*$"#, options: [.caseInsensitive]) {
+                    let range = NSRange(result.startIndex..<result.endIndex, in: result)
+                    result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: "")
+                }
+            }
+            if let dueDate, !dueDate.isEmpty {
+                let escaped = NSRegularExpression.escapedPattern(for: dueDate)
+                if let regex = try? NSRegularExpression(pattern: #"\s*[\(\[]\s*\#(escaped)\s*[\)\]]\s*$"#, options: [.caseInsensitive]) {
+                    let range = NSRange(result.startIndex..<result.endIndex, in: result)
+                    result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: "")
+                }
+            }
+            result = result.trimmingCharacters(in: .whitespacesAndNewlines)
+            if result != before { changed = true }
+        }
+        // Reject tasks consisting exclusively of a placeholder token (e.g. "Non spécifié", "N/A").
+        return cleanOptionalField(result) ?? ""
+    }
+
+    static func cleanSummaryText(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if !isTechnicalLogisticsNoise(trimmed) { return trimmed }
+        let sentences = trimmed
+            .components(separatedBy: CharacterSet(charactersIn: ".!?"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !isTechnicalLogisticsNoise($0) }
+        guard !sentences.isEmpty else { return "" }
+        return sentences.joined(separator: ". ") + "."
+    }
+
+    static func isTechnicalLogisticsNoise(_ text: String) -> Bool {
+        let folded = text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "fr"))
+        return logisticsPhrases.contains { folded.contains($0) }
+    }
+
+    static func isGenericSpeakerLabel(_ raw: String) -> Bool {
+        let key = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "fr"))
+        guard !key.isEmpty else { return true }
+        if genericSpeakerPrefixes.contains(where: { key == $0 || key.hasPrefix($0 + " ") }) {
+            return true
+        }
+        if key.hasPrefix("s"), key.count >= 2, Int(key.dropFirst()) != nil {
+            return true
+        }
+        return false
+    }
+
+    /// Maps an extracted speaker label to a declared/confirmed participant.
+    /// Only exact (case/diacritic-insensitive) or unique silent-H (`Adrien` -> `Hadrien`) matches are marked `isConfirmed = true`.
+    /// Single-edit fuzzy matches (`count >= 5`) and undeclared/generic labels remain `isConfirmed = false` ("to confirm").
+    static func canonicalizeSpeaker(
+        _ raw: String?,
+        declaredParticipants: [String],
+        confirmedLabels: [String] = []
+    ) -> (name: String, isConfirmed: Bool)? {
+        guard let cleaned = cleanOptionalField(raw) else { return nil }
+        let key = cleaned.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "fr"))
+
+        let allConfirmed = declaredParticipants + confirmedLabels
+        for participant in allConfirmed {
+            let pKey = participant.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "fr"))
+            if key == pKey {
+                return (participant, !isGenericSpeakerLabel(participant))
+            }
+        }
+
+        // Silent-H exact match (e.g. Adrien <-> Hadrien) confirmed ONLY when unambiguous.
+        if key.count >= 4 {
+            let silentHMatches = declaredParticipants.filter { participant in
+                let pKey = participant.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "fr"))
+                guard pKey.count >= 4 else { return false }
+                return (pKey.hasPrefix("h") && String(pKey.dropFirst()) == key)
+                    || (key.hasPrefix("h") && String(key.dropFirst()) == pKey)
+            }
+            if silentHMatches.count == 1 {
+                return (silentHMatches[0], true)
+            }
+        }
+
+        // Edit-distance-1 match on longer names (>= 5 chars) maps canonically but stays unconfirmed ("to confirm")
+        // so pairs like Julie/Julien or Louis/Louise are never falsely confirmed.
+        if key.count >= 5 {
+            let fuzzyMatches = declaredParticipants.filter { participant in
+                let pKey = participant.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "fr"))
+                guard pKey.count >= 5, abs(key.count - pKey.count) <= 1 else { return false }
+                return levenshteinDistance(key, pKey) == 1
+            }
+            if fuzzyMatches.count == 1 {
+                return (fuzzyMatches[0], false)
+            }
+        }
+
+        if isGenericSpeakerLabel(cleaned) {
+            return (cleaned, false)
+        }
+        // Undeclared names extracted from prose stay unconfirmed when declared participants are known.
+        let confirmedByDefault = allConfirmed.isEmpty
+        return (cleaned, confirmedByDefault)
+    }
+
+    private static let negationTokens: Set<String> = [
+        "pas", "jamais", "aucun", "aucune", "refuse", "refusee", "rejete", "rejetee",
+        "not", "never", "rejected", "declined", "cancelled", "canceled",
+        "nicht", "niemals", "abgelehnt",
+        "nunca", "rechazado", "rechazada",
+        "rifiutato", "rifiutata",
+        "nao", "recusado", "recusada"
+    ]
+
+    /// Grounding check against the source chunk supporting both spaced Latin scripts and spaceless CJK scripts,
+    /// plus clause/window-scoped negation-polarity verification on BOTH `quote` and optional extracted `claimText`.
+    /// Avoids false positives on French month `"mai"`, `"de plus"`, or English possessives (`Ryan's`).
+    static func isQuoteGrounded(
+        _ quote: String?,
+        in chunkText: String,
+        requireNonEmpty: Bool = false,
+        claimText: String? = nil,
+        languageCode: String? = nil
+    ) -> Bool {
+        guard let quote = cleanOptionalField(quote) else { return !requireNonEmpty }
+        let normQuote = normalizedComparisonText(quote)
+        let normChunk = normalizedComparisonText(chunkText)
+        guard !normQuote.isEmpty else { return !requireNonEmpty }
+
+        func localPolarityMatches(in localWindow: String) -> Bool {
+            let srcNeg = containsNegation(localWindow, languageCode: languageCode)
+            let qNeg = containsNegation(quote, languageCode: languageCode)
+            if qNeg != srcNeg { return false }
+            if let claimText = cleanOptionalField(claimText) {
+                let claimNeg = containsNegation(claimText, languageCode: languageCode)
+                if claimNeg != srcNeg { return false }
+            }
+            return true
+        }
+
+        // Split on clause boundaries (not just sentence ends) so negation in an unrelated clause does not reject a verbatim quote.
+        let clauses = chunkText
+            .components(separatedBy: CharacterSet(charactersIn: ".!?\n;,:"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        // Fast exact substring pass (handles verbatim quotes AND CJK/Japanese/Chinese without spaces).
+        if normChunk.contains(normQuote) {
+            if let matchingClause = clauses.first(where: { normalizedComparisonText($0).contains(normQuote) }) {
+                return localPolarityMatches(in: matchingClause)
+            }
+            // Quote spanned a comma/colon: inspect a tight +/-6-word window around the match in normChunk.
+            if let window = localWordWindow(around: normQuote, in: chunkText, radiusWords: 6) {
+                return localPolarityMatches(in: window)
+            }
+            return true
+        }
+
+        let qTokens = significantTokens(in: quote)
+        guard !qTokens.isEmpty else {
+            return normQuote.count >= 2 && normChunk.contains(normQuote)
+        }
+        let qSet = Set(qTokens)
+        var bestClause: String? = nil
+        var bestOverlap = 0.0
+        for clause in clauses {
+            let cTokens = Set(significantTokens(in: clause))
+            guard !cTokens.isEmpty else { continue }
+            let overlap = Double(qSet.intersection(cTokens).count) / Double(qSet.count)
+            if overlap > bestOverlap {
+                bestOverlap = overlap
+                bestClause = clause
+            }
+        }
+        if let bestClause, bestOverlap >= 0.55 {
+            return localPolarityMatches(in: bestClause)
+        }
+        let chunkTokens = Set(significantTokens(in: chunkText))
+        let matched = qTokens.filter { chunkTokens.contains($0) }.count
+        guard Double(matched) / Double(qTokens.count) >= 0.55 else { return false }
+        if let bestClause {
+            return localPolarityMatches(in: bestClause)
+        }
+        return true
+    }
+
+    private static func localWordWindow(around normNeedle: String, in haystack: String, radiusWords: Int) -> String? {
+        let rawWords = haystack.split(whereSeparator: \.isWhitespace).map(String.init)
+        let needleWords = normNeedle.split(separator: " ").map(String.init)
+        guard !rawWords.isEmpty, !needleWords.isEmpty, needleWords.count <= rawWords.count else { return nil }
+        let normWords = rawWords.map { normalizedComparisonText($0) }
+        for start in 0...(normWords.count - needleWords.count) {
+            var allMatch = true
+            for k in 0..<needleWords.count {
+                if !normWords[start + k].contains(needleWords[k]) {
+                    allMatch = false
+                    break
+                }
+            }
+            if allMatch {
+                let lo = max(0, start - radiusWords)
+                let hi = min(rawWords.count, start + needleWords.count + radiusWords)
+                return rawWords[lo..<hi].joined(separator: " ")
+            }
+        }
+        return nil
+    }
+
+    private static func containsNegation(_ text: String, languageCode: String? = nil) -> Bool {
+        let folded = text
+            .replacingOccurrences(of: "’", with: "'")
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "fr"))
+        let fullRange = NSRange(folded.startIndex..<folded.endIndex, in: folded)
+        // Word-initial French `n'` (`n'est`, `n'a`, `n'ont`) and English `n't` (`don't`, `isn't`); never matches `Ryan's` or `John's`.
+        let contractionPatterns = [
+            #"(?:^|[^a-z0-9])n'[a-z]"#,
+            #"[a-z]+n't(?:$|[^a-z0-9])"#,
+            #"(?:^|[^a-z0-9])(?:ne|n'[a-z]+)\b[^.!?;]{0,24}\bplus(?:$|[^a-z0-9])"#
+        ]
+        for pattern in contractionPatterns {
+            if let regex = try? NSRegularExpression(pattern: pattern),
+               regex.firstMatch(in: folded, range: fullRange) != nil {
+                return true
+            }
+        }
+        let words = folded.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        if words.contains(where: { negationTokens.contains($0) }) {
+            return true
+        }
+        let lang = languageCode?.prefix(2).lowercased()
+        if lang == "it", words.contains(where: { $0 == "non" || $0 == "mai" }) {
+            return true
+        }
+        if lang == "es" || lang == "en", words.contains("no") {
+            return true
+        }
+        return false
+    }
+
+    /// Finds the best matching source segment timestamp inside a chunk for a given quote or fact text.
+    static func locateTimestamp(
+        forQuote quote: String?,
+        fallbackText: String,
+        in spans: [ChunkSegmentSpan]
+    ) -> Double? {
+        guard !spans.isEmpty else { return nil }
+        if spans.count == 1 { return spans[0].timestamp }
+
+        if let q = cleanOptionalField(quote) {
+            let normQ = normalizedComparisonText(q)
+            if !normQ.isEmpty {
+                for span in spans where normalizedComparisonText(span.text).contains(normQ) {
+                    return span.timestamp
+                }
+            }
+            let qTokens = Set(significantTokens(in: q))
+            if !qTokens.isEmpty {
+                var bestScore = 0.0
+                var bestTS: Double?
+                for span in spans {
+                    let sTokens = Set(significantTokens(in: span.text))
+                    guard !sTokens.isEmpty else { continue }
+                    let overlap = Double(qTokens.intersection(sTokens).count) / Double(qTokens.count)
+                    if overlap > bestScore {
+                        bestScore = overlap
+                        bestTS = span.timestamp
+                    }
+                }
+                if bestScore >= 0.45, let bestTS {
+                    return bestTS
+                }
+            }
+        }
+
+        let fTokens = Set(significantTokens(in: fallbackText))
+        guard !fTokens.isEmpty else { return spans[0].timestamp }
+        var bestScore = 0.0
+        var bestTS: Double?
+        for span in spans {
+            let sTokens = Set(significantTokens(in: span.text))
+            guard !sTokens.isEmpty else { continue }
+            let overlap = Double(fTokens.intersection(sTokens).count) / Double(fTokens.count)
+            if overlap > bestScore {
+                bestScore = overlap
+                bestTS = span.timestamp
+            }
+        }
+        return bestScore >= 0.35 ? bestTS : spans[0].timestamp
+    }
+
+    private static func normalizedComparisonText(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "fr"))
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
+    private static func significantTokens(in text: String) -> [String] {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "fr"))
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { $0.count >= 2 }
+    }
+
+    private static func levenshteinDistance(_ a: String, _ b: String) -> Int {
+        let s = Array(a)
+        let t = Array(b)
+        if s.isEmpty { return t.count }
+        if t.isEmpty { return s.count }
+        var prev = Array(0...t.count)
+        var curr = Array(repeating: 0, count: t.count + 1)
+        for i in 1...s.count {
+            curr[0] = i
+            for j in 1...t.count {
+                let cost = s[i - 1] == t[j - 1] ? 0 : 1
+                curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+            }
+            swap(&prev, &curr)
+        }
+        return prev[t.count]
+    }
+
+    static func deterministicParticipantSummary(
+        name: String,
+        isConfirmed: Bool,
+        facts: [MeetingFact]
+    ) -> ParticipantSummary {
+        var achievements: [String] = []
+        var objectives: [String] = []
+        var commitments: [String] = []
+        var topics: [String] = []
+        var seen = Set<String>()
+
+        for fact in facts {
+            let text = fact.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            let key = "\(fact.kind.rawValue)|\(text.lowercased())"
+            guard seen.insert(key).inserted else { continue }
+            switch fact.kind {
+            case .achievement:
+                achievements.append(text)
+            case .objective:
+                objectives.append(text)
+            case .commitment:
+                if let due = fact.dueDate, !due.isEmpty {
+                    commitments.append("\(text) (\(due))")
+                } else {
+                    commitments.append(text)
+                }
+            case .decision, .recommendation, .topic:
+                topics.append(text)
+            }
+        }
+
+        let summaryPieces = Array((achievements.prefix(2) + objectives.prefix(2) + commitments.prefix(2) + topics.prefix(2)).prefix(3))
+        return ParticipantSummary(
+            name: name,
+            isConfirmed: isConfirmed,
+            summary: summaryPieces.joined(separator: " "),
+            achievements: Array(achievements.prefix(6)),
+            objectives: Array(objectives.prefix(6)),
+            commitments: Array(commitments.prefix(6))
+        )
+    }
 }
 
 @available(iOS 26.0, *)
 @Generable
-private struct GenerableMeetingAction {
-    @Guide(description: "Concrete action item explicitly mentioned in the meeting")
-    var task: String
+private struct GenerableMeetingFact {
+    @Guide(description: "Exactly one of: achievement, objective, commitment, decision, recommendation, topic")
+    var kind: String
 
-    @Guide(description: "Owner name if explicitly mentioned in the meeting, otherwise empty string")
+    @Guide(description: "Speaker name only if clearly established in the excerpt or speaker label; otherwise empty string \"\"")
+    var speaker: String
+
+    @Guide(description: "For commitment only: person explicitly responsible for executing the action, or empty string \"\" if not explicitly stated")
     var owner: String
 
-    @Guide(description: "Due date if explicitly mentioned, otherwise empty string")
+    @Guide(description: "Concise factual statement without speaker or date parentheses; exclude call glitches or browser restarts")
+    var text: String
+
+    @Guide(description: "Explicit date or deadline if stated in the excerpt, otherwise empty string \"\"")
     var dueDate: String
+
+    @Guide(description: "Short 3 to 8 word verbatim quote from the excerpt supporting this fact (required for commitment and decision)")
+    var evidenceQuote: String
 }
 
 @available(iOS 26.0, *)
 @Generable
 private struct GenerableChunkExtraction {
-    @Guide(description: "Factual summary of this excerpt in 2 to 3 sentences")
+    @Guide(description: "Speakers actively speaking in this excerpt (empty list if uncertain)")
+    var activeSpeakers: [String]
+
+    @Guide(description: "Factual summary of this excerpt in 2 to 3 sentences, preserving who spoke when known")
     var summary: String
 
-    @Guide(description: "Key factual points discussed in this excerpt (maximum 5)")
-    var keyPoints: [String]
-
-    @Guide(description: "Decisions actually made in this excerpt (empty list if none)")
-    var decisions: [String]
-
-    @Guide(description: "Explicitly mentioned action items (empty list if none)")
-    var actions: [GenerableMeetingAction]
+    @Guide(description: "Structured facts from this excerpt (maximum 6): separate past achievements, future objectives, concrete commitments, decisions, recommendations, and key topics")
+    var facts: [GenerableMeetingFact]
 }
 
 @available(iOS 26.0, *)
 @Generable
-private struct GenerableMeetingReport {
-    @Guide(description: "Neutral, factual executive summary in 3 to 5 sentences covering topic, conclusions, and next steps")
+private struct GenerableParticipantSummary {
+    @Guide(description: "Concise 2 to 3 sentence summary of this participant's review, priorities, and next steps")
+    var summary: String
+
+    @Guide(description: "Past accomplishments or milestones already completed by this participant (maximum 5)")
+    var achievements: [String]
+
+    @Guide(description: "Future objectives or priorities expressed by this participant (maximum 5)")
+    var objectives: [String]
+
+    @Guide(description: "Concrete upcoming commitments or dated next steps for this participant (maximum 5)")
+    var commitments: [String]
+}
+
+@available(iOS 26.0, *)
+@Generable
+private struct GenerableGlobalSynthesis {
+    @Guide(description: "Neutral, factual executive summary covering every active participant, main themes, conclusions, and next steps")
     var executiveSummary: String
 
-    @Guide(description: "Important key points covered during the meeting (maximum 8)")
+    @Guide(description: "Deduplicated key factual points covered across the whole meeting (maximum 10)")
     var keyPoints: [String]
 
-    @Guide(description: "Only confirmed decisions actually agreed upon (empty list if none)")
+    @Guide(description: "Only confirmed collective decisions actually agreed upon (empty list if none)")
     var decisions: [String]
 
-    @Guide(description: "Explicitly assigned or mentioned action items (empty list if none)")
-    var actions: [GenerableMeetingAction]
+    @Guide(description: "Shared advice or key recommendations discussed (maximum 6, empty list if none)")
+    var recommendations: [String]
 }
 
 /// On-device Apple FoundationModels backend for structured meeting minutes (100% local, zero cloud).
@@ -160,27 +775,64 @@ actor AppleFoundationMeetingBackend: MeetingSummarizerBackend {
         markersContext: String,
         languageCode: String
     ) async throws -> ChunkExtractionResult {
+        try await extractChunk(
+            text: text,
+            markersContext: markersContext,
+            title: nil,
+            participants: [],
+            previousContext: nil,
+            languageCode: languageCode
+        )
+    }
+
+    func extractChunk(
+        text: String,
+        markersContext: String,
+        title: String?,
+        participants: [String],
+        previousContext: String?,
+        languageCode: String
+    ) async throws -> ChunkExtractionResult {
         let model = Self.makeModel()
         guard model.isAvailable else {
             throw MeetingReportError.modelUnavailable(L10n.tr("error.ai.unavailable"))
         }
 
         let langName = DictationLanguage.displayName(forCode: languageCode)
-        let instructions = """
-        You write factual, neutral meeting notes strictly in \(langName).
-        The transcript may contain multiple spoken languages (for example French, English, or Spanish).
+        var instructions = """
+        You extract structured, factual meeting facts strictly in \(langName).
+        The transcript may contain multiple spoken languages and multiple speakers.
         Strict rules:
-        - Capture all facts, decisions, and actions across every spoken language, and write the output strictly in \(langName).
-        - Never invent a fact, name, owner, or date.
-        - Distinguish a mere idea from an actual decision made.
-        - If an owner or due date was not stated, leave the field empty ("").
-        - Keep writing concise and clear with zero filler.
+        - Classify each fact accurately:
+          * "achievement": already completed in the past (NEVER classify past accomplishments as "commitment").
+          * "objective": future goal, wish, or priority.
+          * "commitment": concrete upcoming action item or dated next step.
+          * "decision": collective decision explicitly agreed upon.
+          * "recommendation": shared advice or lesson given during the discussion.
+          * "topic": important discussion point.
+        - Preserve who spoke when speaker labels or explicit turn handoffs establish it. Do NOT confuse a mentioned person with the speaker.
+        - Never invent a name, fact, or date. If speaker or dueDate is unknown, output "" (empty string) and NEVER write "non spécifié", "inconnu", "unknown", or "N/A".
+        - Exclude call logistics, microphone checks, browser restarts, or audio interruptions.
+        - Never put speaker names or dates in parentheses inside the fact text.
         """
-        let session = LanguageModelSession(model: model, instructions: instructions)
-        var prompt = "Meeting transcript excerpt:\n\(text)"
-        if !markersContext.isEmpty {
-            prompt += "\n\nUser markers:\n\(markersContext)"
+        if !participants.isEmpty {
+            let cappedParticipants = String(participants.joined(separator: ", ").prefix(400))
+            instructions += "\n- Known participants (use only when supported by the excerpt): \(cappedParticipants)."
         }
+
+        var prompt = ""
+        if let title, !title.isEmpty {
+            prompt += "Meeting title: \(String(title.prefix(120)))\n"
+        }
+        if let previousContext, !previousContext.isEmpty {
+            prompt += "Previous excerpt context: \(String(previousContext.prefix(140)))\n"
+        }
+        prompt += "\nMeeting transcript excerpt:\n\(text)"
+        if !markersContext.isEmpty {
+            prompt += "\n\nUser markers:\n\(String(markersContext.prefix(350)))"
+        }
+
+        let session = LanguageModelSession(model: model, instructions: instructions)
         let options = GenerationOptions(samplingMode: .greedy, temperature: 0.0)
         let response: LanguageModelSession.Response<GenerableChunkExtraction>
         do {
@@ -190,12 +842,164 @@ actor AppleFoundationMeetingBackend: MeetingSummarizerBackend {
         }
         let content = response.content
 
-        return ChunkExtractionResult(
-            summary: content.summary.trimmingCharacters(in: .whitespacesAndNewlines),
-            keyPoints: Self.cleanList(content.keyPoints),
-            decisions: Self.cleanList(content.decisions),
-            actions: Self.cleanActions(content.actions)
+        var facts: [MeetingFact] = []
+        var keyPoints: [String] = []
+        var decisions: [String] = []
+        var actions: [MeetingAction] = []
+
+        for rawFact in content.facts {
+            let kind = MeetingFactKind(rawNormalized: rawFact.kind)
+            let speakerCanon = MeetingReportFieldSanitizer.canonicalizeSpeaker(
+                rawFact.speaker,
+                declaredParticipants: participants
+            )
+            let ownerCanon = MeetingReportFieldSanitizer.canonicalizeSpeaker(
+                rawFact.owner,
+                declaredParticipants: participants
+            )
+            let speaker = speakerCanon?.name
+            let explicitOwner = ownerCanon?.name
+            let dueDate = MeetingReportFieldSanitizer.cleanOptionalField(rawFact.dueDate)
+            let cleanedText = MeetingReportFieldSanitizer.cleanTaskText(rawFact.text, owner: explicitOwner ?? speaker, dueDate: dueDate)
+            guard !cleanedText.isEmpty,
+                  !MeetingReportFieldSanitizer.isTechnicalLogisticsNoise(cleanedText) else {
+                continue
+            }
+            let quote = MeetingReportFieldSanitizer.cleanOptionalField(rawFact.evidenceQuote)
+            let requireQuote = (kind == .commitment || kind == .decision)
+            let claimForPolarity = requireQuote ? cleanedText : nil
+            guard MeetingReportFieldSanitizer.isQuoteGrounded(
+                quote,
+                in: text,
+                requireNonEmpty: requireQuote,
+                claimText: claimForPolarity,
+                languageCode: languageCode
+            ) else {
+                continue
+            }
+            // Never silently rewrite an unconfirmed fuzzy action owner ("Julie" -> "Julien") into a confirmed owner!
+            let safeActionOwner: String? = {
+                guard let ownerCanon else { return nil }
+                if ownerCanon.isConfirmed {
+                    return ownerCanon.name
+                }
+                let rawCleaned = MeetingReportFieldSanitizer.cleanOptionalField(rawFact.owner)
+                if let rawCleaned, !MeetingReportFieldSanitizer.isGenericSpeakerLabel(rawCleaned) {
+                    return rawCleaned
+                }
+                return nil
+            }()
+            let fact = MeetingFact(
+                kind: kind,
+                speaker: speaker,
+                speakerConfirmed: speakerCanon?.isConfirmed ?? false,
+                owner: kind == .commitment ? safeActionOwner : nil,
+                ownerConfirmed: kind == .commitment ? (ownerCanon?.isConfirmed ?? false) : false,
+                text: cleanedText,
+                dueDate: dueDate,
+                evidenceQuote: quote,
+                timestamp: nil
+            )
+            facts.append(fact)
+
+            switch kind {
+            case .commitment:
+                actions.append(MeetingAction(
+                    task: cleanedText,
+                    owner: safeActionOwner,
+                    dueDate: dueDate,
+                    evidenceQuote: quote,
+                    timestamp: nil
+                ))
+            case .decision:
+                decisions.append(cleanedText)
+            case .achievement, .objective, .recommendation, .topic:
+                keyPoints.append(cleanedText)
+            }
+        }
+
+        let cleanedSpeakers = Self.cleanList(
+            content.activeSpeakers.compactMap {
+                MeetingReportFieldSanitizer.canonicalizeSpeaker($0, declaredParticipants: participants)?.name
+            }
         )
+
+        return ChunkExtractionResult(
+            summary: MeetingReportFieldSanitizer.cleanSummaryText(content.summary),
+            keyPoints: Self.cleanList(keyPoints),
+            decisions: Self.cleanList(decisions),
+            actions: Self.cleanActions(actions),
+            facts: facts,
+            activeSpeakers: cleanedSpeakers
+        )
+    }
+
+    func synthesizeParticipant(
+        name: String,
+        isConfirmed: Bool,
+        facts: [MeetingFact],
+        languageCode: String
+    ) async throws -> ParticipantSummary {
+        let fallback = MeetingReportFieldSanitizer.deterministicParticipantSummary(
+            name: name,
+            isConfirmed: isConfirmed,
+            facts: facts
+        )
+        guard facts.count >= 2 else { return fallback }
+
+        let model = Self.makeModel()
+        guard model.isAvailable else { return fallback }
+
+        let langName = DictationLanguage.displayName(forCode: languageCode)
+        let instructions = """
+        You write a concise, faithful individual participant section for meeting minutes strictly in \(langName).
+        Strict rules:
+        - Synthesize ONLY the facts attributed to \(name). Never invent facts or borrow another participant's items.
+        - Keep achievements (past), objectives (future goals), and commitments (concrete dated actions) cleanly separated.
+        - Preserve explicit dates and deadlines accurately.
+        - Never include placeholder strings like "non spécifié" or "N/A".
+        """
+
+        var digest = "Participant: \(name)\n\n"
+        // Prioritize commitments/decisions/achievements/objectives in round-robin order so late facts are never starved.
+        let orderedBuckets: [[MeetingFact]] = [
+            facts.filter { $0.kind == .commitment },
+            facts.filter { $0.kind == .achievement },
+            facts.filter { $0.kind == .objective },
+            facts.filter { $0.kind == .decision || $0.kind == .recommendation },
+            facts.filter { $0.kind == .topic }
+        ]
+        var interleaved: [MeetingFact] = []
+        let maxLen = orderedBuckets.map(\.count).max() ?? 0
+        for row in 0..<maxLen {
+            for bucket in orderedBuckets where row < bucket.count {
+                interleaved.append(bucket[row])
+            }
+        }
+        for fact in interleaved {
+            let due = fact.dueDate.map { " [date: \($0)]" } ?? ""
+            let line = "- [\(fact.kind.rawValue)] \(fact.text)\(due)\n"
+            if digest.count + line.count > 2400 { break }
+            digest += line
+        }
+
+        let session = LanguageModelSession(model: model, instructions: instructions)
+        let options = GenerationOptions(samplingMode: .greedy, temperature: 0.0)
+        do {
+            let response = try await session.respond(to: digest, generating: GenerableParticipantSummary.self, options: options)
+            let c = response.content
+            let summary = MeetingReportFieldSanitizer.cleanSummaryText(c.summary)
+            return ParticipantSummary(
+                name: name,
+                isConfirmed: isConfirmed,
+                summary: summary.isEmpty ? fallback.summary : summary,
+                achievements: Self.cleanList(c.achievements),
+                objectives: Self.cleanList(c.objectives),
+                commitments: Self.cleanList(c.commitments)
+            )
+        } catch {
+            return fallback
+        }
     }
 
     func synthesizeFinal(
@@ -204,7 +1008,25 @@ actor AppleFoundationMeetingBackend: MeetingSummarizerBackend {
         markersContext: String,
         languageCode: String
     ) async throws -> MeetingReport {
-        if chunkResults.count == 1, let only = chunkResults.first {
+        try await synthesizeFinal(
+            title: title,
+            chunkResults: chunkResults,
+            participantSummaries: [],
+            markersContext: markersContext,
+            languageCode: languageCode,
+            longMeeting: false
+        )
+    }
+
+    func synthesizeFinal(
+        title: String?,
+        chunkResults: [ChunkExtractionResult],
+        participantSummaries: [ParticipantSummary],
+        markersContext: String,
+        languageCode: String,
+        longMeeting: Bool
+    ) async throws -> MeetingReport {
+        if chunkResults.count == 1 && participantSummaries.isEmpty, let only = chunkResults.first {
             return MeetingReport(
                 executiveSummary: only.summary,
                 keyPoints: only.keyPoints,
@@ -219,56 +1041,83 @@ actor AppleFoundationMeetingBackend: MeetingSummarizerBackend {
         }
 
         let langName = DictationLanguage.displayName(forCode: languageCode)
+        let sentenceBudget = longMeeting ? "5 to 8 clear sentences" : "3 to 5 clear sentences"
         let instructions = """
-        You synthesize extracted meeting notes into structured, factual, neutral minutes strictly in \(langName).
+        You write the executive overview of structured meeting minutes strictly in \(langName).
         Strict rules:
-        - Deduplicate key points, decisions, and actions without inventing any facts.
-        - Never invent an owner or due date: leave "" if unmentioned.
-        - Keep the executive summary to 3 to 5 clear sentences.
+        - Cover every active participant represented in the digest without dropping anyone.
+        - Write the executive summary in \(sentenceBudget).
+        - Deduplicate key points, decisions, and shared recommendations without inventing any facts.
+        - Preserve exact chronology: do not turn past accomplishments into future actions.
         """
 
         var digest = ""
         if let title, !title.isEmpty {
-            digest += "Title: \(title)\n\n"
+            digest += "Title: \(String(title.prefix(120)))\n\n"
         }
+        // Dedicated, separate character budgets so participants overview and block summaries never crowd each other out.
+        if !participantSummaries.isEmpty {
+            var pSection = "Participants overview:\n"
+            let perParticipantCap = max(120, 1100 / max(1, participantSummaries.count))
+            for p in participantSummaries {
+                let compactSum = String(p.summary.prefix(perParticipantCap))
+                let block = "- \(p.name): \(compactSum)\n"
+                if pSection.count + block.count <= 1150 {
+                    pSection += block
+                }
+            }
+            digest += pSection + "\n"
+        }
+        var blocksSection = ""
+        let blocksBudget = participantSummaries.isEmpty ? 2800 : 1900
+        // Allocate per-block share proportionally so every reduced block is represented instead of dropping trailing blocks.
+        let perBlockBudget = max(180, (blocksBudget / max(1, chunkResults.count)) - 24)
+        let summaryCap = max(100, min(500, perBlockBudget * 55 / 100))
+        let detailsCap = max(60, perBlockBudget - summaryCap - 40)
         for (idx, chunk) in chunkResults.enumerated() {
-            digest += "--- Block \(idx + 1) ---\n"
-            digest += "Summary: \(chunk.summary)\n"
+            var entry = "--- Block \(idx + 1) ---\n"
+            if !chunk.activeSpeakers.isEmpty {
+                entry += "Speakers: \(chunk.activeSpeakers.prefix(6).joined(separator: ", "))\n"
+            }
+            entry += "Summary: \(String(chunk.summary.prefix(summaryCap)))\n"
             if !chunk.keyPoints.isEmpty {
-                digest += "Key points: " + chunk.keyPoints.joined(separator: " ; ") + "\n"
+                let pts = String(chunk.keyPoints.prefix(4).joined(separator: " ; ").prefix(detailsCap))
+                entry += "Points: \(pts)\n"
             }
             if !chunk.decisions.isEmpty {
-                digest += "Decisions: " + chunk.decisions.joined(separator: " ; ") + "\n"
+                let decs = String(chunk.decisions.prefix(3).joined(separator: " ; ").prefix(detailsCap))
+                entry += "Decisions: \(decs)\n"
             }
-            if !chunk.actions.isEmpty {
-                let acts = chunk.actions.map { a in
-                    let who = a.owner.map { " (\($0))" } ?? ""
-                    let due = a.dueDate.map { " [\($0)]" } ?? ""
-                    return "\(a.task)\(who)\(due)"
-                }
-                digest += "Actions: " + acts.joined(separator: " ; ") + "\n"
-            }
-            digest += "\n"
+            entry += "\n"
+            blocksSection += entry
         }
+        digest += blocksSection
         if !markersContext.isEmpty {
-            digest += "Markers: \(markersContext)\n"
+            digest += "Markers:\n\(String(markersContext.prefix(300)))\n"
         }
 
         let session = LanguageModelSession(model: model, instructions: instructions)
         let options = GenerationOptions(samplingMode: .greedy, temperature: 0.0)
-        let response: LanguageModelSession.Response<GenerableMeetingReport>
+        let response: LanguageModelSession.Response<GenerableGlobalSynthesis>
         do {
-            response = try await session.respond(to: digest, generating: GenerableMeetingReport.self, options: options)
+            response = try await session.respond(to: digest, generating: GenerableGlobalSynthesis.self, options: options)
         } catch {
             throw Self.mapFoundationError(error)
         }
         let content = response.content
 
+        // Keep actions and grounded decisions strictly sourced from typed Swift extractions (never re-introduce ungrounded LLM decisions).
+        let combinedActions = Self.cleanActions(chunkResults.flatMap(\.actions))
+        let extractedDecisions = Self.cleanList(chunkResults.flatMap(\.decisions))
+        let combinedRecommendations = Self.cleanList(content.recommendations)
+
         return MeetingReport(
-            executiveSummary: content.executiveSummary.trimmingCharacters(in: .whitespacesAndNewlines),
+            executiveSummary: MeetingReportFieldSanitizer.cleanSummaryText(content.executiveSummary),
             keyPoints: Self.cleanList(content.keyPoints),
-            decisions: Self.cleanList(content.decisions),
-            actions: Self.cleanActions(content.actions)
+            decisions: extractedDecisions,
+            actions: combinedActions,
+            participantsSummary: participantSummaries.isEmpty ? nil : participantSummaries,
+            recommendations: combinedRecommendations.isEmpty ? nil : combinedRecommendations
         )
     }
 
@@ -277,8 +1126,9 @@ actor AppleFoundationMeetingBackend: MeetingSummarizerBackend {
         var result: [String] = []
         for raw in items {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            let key = trimmed.lowercased()
+            guard !trimmed.isEmpty,
+                  !MeetingReportFieldSanitizer.isTechnicalLogisticsNoise(trimmed) else { continue }
+            let key = trimmed.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "fr"))
             if seen.insert(key).inserted {
                 result.append(trimmed)
             }
@@ -286,29 +1136,35 @@ actor AppleFoundationMeetingBackend: MeetingSummarizerBackend {
         return result
     }
 
-    private static func cleanActions(_ items: [GenerableMeetingAction]) -> [MeetingAction] {
+    private static func cleanActions(_ items: [MeetingAction]) -> [MeetingAction] {
         var seen = Set<String>()
         var result: [MeetingAction] = []
         for item in items {
-            let task = item.task.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !task.isEmpty else { continue }
-            let owner = item.owner.trimmingCharacters(in: .whitespacesAndNewlines)
-            let due = item.dueDate.trimmingCharacters(in: .whitespacesAndNewlines)
-            let key = "\(task.lowercased())|\(owner.lowercased())"
+            let owner = MeetingReportFieldSanitizer.cleanOptionalField(item.owner)
+            let due = MeetingReportFieldSanitizer.cleanOptionalField(item.dueDate)
+            let task = MeetingReportFieldSanitizer.cleanTaskText(item.task, owner: owner, dueDate: due)
+            guard !task.isEmpty,
+                  !MeetingReportFieldSanitizer.isTechnicalLogisticsNoise(task) else { continue }
+            let key = "\(task.lowercased())|\((owner ?? "").lowercased())|\((due ?? "").lowercased())"
             guard seen.insert(key).inserted else { continue }
             result.append(MeetingAction(
+                id: item.id,
                 task: task,
-                owner: owner.isEmpty ? nil : owner,
-                dueDate: due.isEmpty ? nil : due
+                owner: owner,
+                dueDate: due,
+                isCompleted: item.isCompleted,
+                evidenceQuote: item.evidenceQuote,
+                timestamp: item.timestamp
             ))
         }
         return result
     }
 }
 
-/// Multi-level hierarchical chunked meeting report generator.
-/// Handles short 2-minute calls and multi-hour meetings safely inside iOS 26's 4,096-token window
-/// via recursive reduction (fan-in <= 6, bounded digest budget), windowed markers, and rate-limit retries.
+/// Fact-preserving hierarchical meeting report generator.
+/// Uses Swift as the lossless fact ledger (preserving every participant's achievements, objectives,
+/// dated commitments, decisions, and timestamps) while keeping each Apple FoundationModels prompt
+/// comfortably inside iOS 26's 4,096-token window.
 final class MeetingReportGenerator: Sendable {
     private let backend: any MeetingSummarizerBackend
     private let maxChunkCharacters: Int
@@ -318,9 +1174,9 @@ final class MeetingReportGenerator: Sendable {
 
     init(
         backend: (any MeetingSummarizerBackend)? = nil,
-        maxChunkCharacters: Int = 2800,
+        maxChunkCharacters: Int = 2600,
         maxReductionFanIn: Int = 6,
-        maxReductionDigestCharacters: Int = 3200,
+        maxReductionDigestCharacters: Int = 3000,
         retryBaseDelayMilliseconds: UInt64 = 800
     ) {
         if let backend {
@@ -339,7 +1195,7 @@ final class MeetingReportGenerator: Sendable {
     }
 
     /// Splits a transcript cleanly on paragraph / sentence / word boundaries without cutting mid-word.
-    static func splitIntoChunks(_ text: String, maxCharacters: Int = 2800) -> [String] {
+    static func splitIntoChunks(_ text: String, maxCharacters: Int = 2600) -> [String] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         guard trimmed.count > maxCharacters else { return [trimmed] }
@@ -394,25 +1250,36 @@ final class MeetingReportGenerator: Sendable {
         return chunks
     }
 
-    /// Builds chunks scoped to their local time window so each extraction call only sees markers
-    /// within `[startTime - 30s, endTime + 30s]` instead of flooding every prompt with all meeting markers.
+    /// Builds chunks scoped to their local time window, excluding system/interruption segments
+    /// and formatting diarized speaker tags (`[MM:SS · Name]`) directly into the chunk text.
     static func buildTimedChunks(
         segments: [MeetingSegment]?,
         markers: [MeetingMarker],
         fallbackTranscript: String,
-        maxCharacters: Int = 2800
+        maxCharacters: Int = 2600
     ) -> [TimedTranscriptChunk] {
-        let validSegments = (segments ?? [])
+        let rawSegments = segments ?? []
+        let validSegments = rawSegments
+            .filter(\.isSpeech)
             .map { seg -> MeetingSegment in
                 MeetingSegment(
                     id: seg.id,
                     timestamp: seg.timestamp,
+                    endTimestamp: seg.endTimestamp,
                     text: seg.text.trimmingCharacters(in: .whitespacesAndNewlines),
-                    languageCode: seg.languageCode
+                    languageCode: seg.languageCode,
+                    kind: .speech,
+                    speakerID: seg.speakerID,
+                    speakerName: seg.speakerName
                 )
             }
             .filter { !$0.text.isEmpty }
             .sorted { $0.timestamp < $1.timestamp }
+
+        // Distinguish "no segments recorded" (use fallbackTranscript) from "segments existed but ALL were system interruptions" (return empty!).
+        if !rawSegments.isEmpty && validSegments.isEmpty {
+            return []
+        }
 
         guard !validSegments.isEmpty else {
             let allMarkers = formatMarkers(markers)
@@ -421,14 +1288,40 @@ final class MeetingReportGenerator: Sendable {
             }
         }
 
-        // Flatten overly long individual segments while preserving their timestamps.
-        var expanded: [(timestamp: Double, text: String)] = []
+        let hasAnySpeakerLabels = validSegments.contains { $0.displaySpeakerLabel != nil }
+
+        struct ExpandedPiece {
+            let timestamp: Double
+            let endTimestamp: Double?
+            let text: String
+            let rawText: String
+            let speakerLabel: String?
+        }
+
+        var expanded: [ExpandedPiece] = []
         for seg in validSegments {
-            if seg.text.count <= maxCharacters {
-                expanded.append((seg.timestamp, seg.text))
+            let label = seg.displaySpeakerLabel
+            let prefix = hasAnySpeakerLabels && label != nil
+                ? "[\(DurationFormatter.clock(seg.timestamp)) · \(label!)] "
+                : ""
+            let effectiveLimit = max(200, maxCharacters - prefix.count)
+            if seg.text.count <= effectiveLimit {
+                expanded.append(ExpandedPiece(
+                    timestamp: seg.timestamp,
+                    endTimestamp: seg.endTimestamp,
+                    text: prefix + seg.text,
+                    rawText: seg.text,
+                    speakerLabel: label
+                ))
             } else {
-                for piece in splitIntoChunks(seg.text, maxCharacters: maxCharacters) {
-                    expanded.append((seg.timestamp, piece))
+                for piece in splitIntoChunks(seg.text, maxCharacters: effectiveLimit) {
+                    expanded.append(ExpandedPiece(
+                        timestamp: seg.timestamp,
+                        endTimestamp: seg.endTimestamp,
+                        text: prefix + piece,
+                        rawText: piece,
+                        speakerLabel: label
+                    ))
                 }
             }
         }
@@ -437,16 +1330,33 @@ final class MeetingReportGenerator: Sendable {
             var text: String
             let startTime: Double
             var lastSegmentTime: Double
+            var speakers: [String]
+            var spans: [ChunkSegmentSpan]
+            var hasUnlabeledSpeech: Bool
         }
 
         var buckets: [RawBucket] = []
         for item in expanded {
+            let span = ChunkSegmentSpan(timestamp: item.timestamp, endTimestamp: item.endTimestamp, text: item.rawText)
             if var current = buckets.last, current.text.count + 2 + item.text.count <= maxCharacters {
                 current.text += "\n\n" + item.text
-                current.lastSegmentTime = max(current.lastSegmentTime, item.timestamp)
+                current.lastSegmentTime = max(current.lastSegmentTime, item.endTimestamp ?? item.timestamp)
+                current.spans.append(span)
+                if let sp = item.speakerLabel {
+                    if !current.speakers.contains(sp) { current.speakers.append(sp) }
+                } else {
+                    current.hasUnlabeledSpeech = true
+                }
                 buckets[buckets.count - 1] = current
             } else {
-                buckets.append(RawBucket(text: item.text, startTime: item.timestamp, lastSegmentTime: item.timestamp))
+                buckets.append(RawBucket(
+                    text: item.text,
+                    startTime: item.timestamp,
+                    lastSegmentTime: item.endTimestamp ?? item.timestamp,
+                    speakers: item.speakerLabel.map { [$0] } ?? [],
+                    spans: [span],
+                    hasUnlabeledSpeech: item.speakerLabel == nil
+                ))
             }
         }
 
@@ -460,7 +1370,10 @@ final class MeetingReportGenerator: Sendable {
                 text: bucket.text,
                 startTime: bucket.startTime,
                 endTime: endTime,
-                markersContext: formatMarkers(scoped)
+                markersContext: formatMarkers(scoped),
+                speakerLabels: bucket.speakers,
+                segmentSpans: bucket.spans,
+                hasUnlabeledSpeech: bucket.hasUnlabeledSpeech
             )
         }
     }
@@ -504,6 +1417,9 @@ final class MeetingReportGenerator: Sendable {
         transcript: String,
         segments: [MeetingSegment]? = nil,
         markers: [MeetingMarker],
+        participants: [String] = [],
+        template: MeetingReportTemplate = .auto,
+        audioDurationSeconds: Double = 0,
         languageCode: String,
         onProgress: @escaping @Sendable (Int, Int) async -> Void
     ) async throws -> MeetingReportGenerationResult {
@@ -520,31 +1436,112 @@ final class MeetingReportGenerator: Sendable {
             throw MeetingReportError.modelUnavailable(reason)
         }
 
+        let usedDiarization = (segments ?? []).contains { $0.speakerID != nil || $0.speakerName != nil }
+        let declaredParticipants = participants
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let diarizedLabels = Array(Set((segments ?? []).compactMap(\.displaySpeakerLabel))).sorted()
+        let knownSpeakers = Array(Set(declaredParticipants + diarizedLabels)).sorted()
+
         let compactMarkersSummary = Self.formatMarkers(markers, maxCharacters: 450)
         let extraReductionSteps = Self.estimatedReductionSteps(
             chunkCount: timedChunks.count,
             fanIn: maxReductionFanIn
         )
-        let totalSteps = timedChunks.count > 1 ? timedChunks.count + extraReductionSteps + 1 : 1
+        let estimatedSpeakerSteps = template == .standard ? 0 : min(knownSpeakers.count, 6)
+        let totalSteps = timedChunks.count > 1
+            ? timedChunks.count + estimatedSpeakerSteps + extraReductionSteps + 1
+            : 1
         var currentStep = 0
 
         var extractions: [ChunkExtractionResult] = []
+        var allFacts: [MeetingFact] = []
         var sawSafetyFilter = false
         var leafProcessed = 0
         var leafSkipped = 0
+        var deterministicFallbackCount = 0
+        var previousSummaryHint: String? = nil
 
         for chunk in timedChunks {
             try Task.checkCancellation()
             currentStep += 1
             await onProgress(min(currentStep, totalSteps), totalSteps)
+
+            let chunkParticipants = knownSpeakers.isEmpty ? chunk.speakerLabels : knownSpeakers
             let outcome = try await extractChunkResilient(
                 text: chunk.text,
                 markersContext: chunk.markersContext,
+                title: title,
+                participants: chunkParticipants,
+                previousContext: previousSummaryHint,
                 languageCode: languageCode,
                 depth: 0,
                 sawSafetyFilter: &sawSafetyFilter
             )
-            extractions.append(contentsOf: outcome.results)
+
+            // Stamp segment-exact timestamp onto facts & actions.
+            // Fill fact.speaker from singleChunkSpeaker ONLY if every speech segment in the chunk belonged to that speaker,
+            // and NEVER auto-assign singleChunkSpeaker as action.owner (a speaker may mention someone else's task).
+            let singleChunkSpeaker = (chunk.speakerLabels.count == 1 && !chunk.hasUnlabeledSpeech) ? chunk.speakerLabels.first : nil
+            for extracted in outcome.results {
+                let stampedFacts = extracted.facts.map { fact -> MeetingFact in
+                    let usedChunkFallback = fact.speaker == nil && singleChunkSpeaker != nil
+                    let resolvedSpeaker = fact.speaker ?? singleChunkSpeaker
+                    let resolvedConfirmed = usedChunkFallback
+                        ? !(singleChunkSpeaker.map(MeetingReportFieldSanitizer.isGenericSpeakerLabel) ?? true)
+                        : fact.speakerConfirmed
+                    let resolvedTS = fact.timestamp
+                        ?? MeetingReportFieldSanitizer.locateTimestamp(
+                            forQuote: fact.evidenceQuote,
+                            fallbackText: fact.text,
+                            in: chunk.segmentSpans
+                        )
+                        ?? chunk.startTime
+                    return MeetingFact(
+                        kind: fact.kind,
+                        speaker: resolvedSpeaker,
+                        speakerConfirmed: resolvedConfirmed,
+                        owner: fact.owner,
+                        ownerConfirmed: fact.ownerConfirmed,
+                        text: fact.text,
+                        dueDate: fact.dueDate,
+                        evidenceQuote: fact.evidenceQuote,
+                        timestamp: resolvedTS
+                    )
+                }
+                let stampedActions = extracted.actions.map { action -> MeetingAction in
+                    let resolvedTS = action.timestamp
+                        ?? MeetingReportFieldSanitizer.locateTimestamp(
+                            forQuote: action.evidenceQuote,
+                            fallbackText: action.task,
+                            in: chunk.segmentSpans
+                        )
+                        ?? chunk.startTime
+                    return MeetingAction(
+                        id: action.id,
+                        task: action.task,
+                        owner: action.owner,
+                        dueDate: action.dueDate,
+                        isCompleted: action.isCompleted,
+                        evidenceQuote: action.evidenceQuote,
+                        timestamp: resolvedTS
+                    )
+                }
+                allFacts.append(contentsOf: stampedFacts)
+                extractions.append(ChunkExtractionResult(
+                    summary: extracted.summary,
+                    keyPoints: extracted.keyPoints,
+                    decisions: extracted.decisions,
+                    actions: stampedActions,
+                    facts: stampedFacts,
+                    activeSpeakers: extracted.activeSpeakers.isEmpty ? chunk.speakerLabels : extracted.activeSpeakers
+                ))
+            }
+
+            if let lastSum = outcome.results.last?.summary, !lastSum.isEmpty {
+                let spkPrefix = outcome.results.last?.activeSpeakers.first.map { "[\($0)] " } ?? ""
+                previousSummaryHint = String((spkPrefix + lastSum).prefix(140))
+            }
             leafProcessed += outcome.processedCount
             leafSkipped += outcome.skippedCount
         }
@@ -559,15 +1556,61 @@ final class MeetingReportGenerator: Sendable {
             skippedBlocks: leafSkipped
         )
 
+        // Build Swift Fact Ledger per speaker BEFORE global reduction so individual participants are never erased!
+        let confirmedDiarizedNames = Array(Set((segments ?? []).compactMap { seg -> String? in
+            guard let name = seg.speakerName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
+            return name
+        }))
+        let (speakerBuckets, detectedSpeakerCount) = Self.groupFactsBySpeaker(
+            facts: allFacts,
+            declaredParticipants: declaredParticipants,
+            confirmedLabels: confirmedDiarizedNames
+        )
+
+        let effectiveTemplate: MeetingReportTemplate = {
+            switch template {
+            case .standard: return .standard
+            case .roundtable: return .roundtable
+            case .auto:
+                if detectedSpeakerCount >= 2 || usedDiarization || audioDurationSeconds >= 2100 {
+                    return .roundtable
+                }
+                return .standard
+            }
+        }()
+
+        var participantSummaries: [ParticipantSummary] = []
+        if effectiveTemplate == .roundtable && !speakerBuckets.isEmpty {
+            for bucket in speakerBuckets.prefix(12) {
+                try Task.checkCancellation()
+                currentStep = min(currentStep + 1, max(1, totalSteps - 1))
+                await onProgress(currentStep, totalSteps)
+                let summary = try await withRateLimitRetry {
+                    try await self.backend.synthesizeParticipant(
+                        name: bucket.name,
+                        isConfirmed: bucket.isConfirmed,
+                        facts: bucket.facts,
+                        languageCode: languageCode
+                    )
+                }
+                participantSummaries.append(summary)
+            }
+        }
+
         try Task.checkCancellation()
 
-        // Multi-level recursive reduction when extracted blocks exceed fan-in or token/char budget.
+        // Multi-level recursive reduction ONLY for the global overview digest (facts & actions stay lossless in Swift!).
+        let targetDigestBudget = participantSummaries.isEmpty
+            ? maxReductionDigestCharacters
+            : min(maxReductionDigestCharacters, 1850)
         let reduced = try await reduceChunkResultsHierarchically(
             title: title,
             chunkResults: extractions,
             languageCode: languageCode,
+            targetDigestBudget: targetDigestBudget,
             currentStep: &currentStep,
             totalSteps: totalSteps,
+            deterministicFallbacks: &deterministicFallbackCount,
             onProgress: onProgress
         )
 
@@ -575,44 +1618,147 @@ final class MeetingReportGenerator: Sendable {
             await onProgress(totalSteps, totalSteps)
         }
 
-        let finalReport: MeetingReport
+        let isLongMeeting = audioDurationSeconds >= 2700 || timedChunks.count >= 12
+        var finalReport: MeetingReport
         do {
             finalReport = try await withRateLimitRetry {
                 try await self.backend.synthesizeFinal(
                     title: title,
                     chunkResults: reduced,
+                    participantSummaries: participantSummaries,
                     markersContext: compactMarkersSummary,
-                    languageCode: languageCode
+                    languageCode: languageCode,
+                    longMeeting: isLongMeeting
                 )
             }
         } catch MeetingReportError.safetyFiltered, MeetingReportError.contextExceeded {
-            finalReport = Self.mergeDeterministically(reduced)
+            deterministicFallbackCount += 1
+            finalReport = Self.mergeDeterministically(reduced, participantSummaries: participantSummaries, maxKeyPoints: isLongMeeting ? 12 : 8)
         }
 
+        // Guarantee lossless typed commitments, decisions, recommendations, and participant summaries from the Swift ledger.
+        // Never re-introduce ungrounded LLM decisions when typed chunk extractions produced none.
+        let extractedActions = Self.deduplicateActions(extractions.flatMap(\.actions))
+        let ledgerActions = extractedActions.isEmpty ? Self.deduplicateActions(finalReport.actions) : extractedActions
+        let factDecisions = Self.deduplicateStrings(allFacts.filter { $0.kind == .decision }.map(\.text))
+        let chunkDecisions = Self.deduplicateStrings(extractions.flatMap(\.decisions))
+        let ledgerDecisions: [String] = !factDecisions.isEmpty ? factDecisions : chunkDecisions
+        let factRecommendations = Self.deduplicateStrings(allFacts.filter { $0.kind == .recommendation }.map(\.text))
+        let finalRecommendations = Array((factRecommendations.isEmpty ? Self.deduplicateStrings(finalReport.recommendations ?? []) : factRecommendations).prefix(8))
+
+        finalReport.actions = ledgerActions
+        finalReport.decisions = ledgerDecisions
+        finalReport.recommendations = finalRecommendations.isEmpty ? nil : finalRecommendations
+        finalReport.participantsSummary = participantSummaries.isEmpty ? nil : participantSummaries
+        finalReport.templateUsed = effectiveTemplate
+        finalReport.diagnostics = MeetingReportDiagnostics(
+            extractedBlocks: leafProcessed,
+            skippedBlocks: leafSkipped,
+            extractedFacts: allFacts.count,
+            retainedFacts: ledgerActions.count + ledgerDecisions.count + finalRecommendations.count + finalReport.keyPoints.count,
+            detectedSpeakers: detectedSpeakerCount,
+            usedDiarization: usedDiarization,
+            deterministicFallbacks: deterministicFallbackCount
+        )
+
         return MeetingReportGenerationResult(report: finalReport, coverage: coverage)
+    }
+
+    private struct SpeakerFactBucket {
+        let name: String
+        let isConfirmed: Bool
+        let facts: [MeetingFact]
+    }
+
+    private static func groupFactsBySpeaker(
+        facts: [MeetingFact],
+        declaredParticipants: [String],
+        confirmedLabels: [String] = []
+    ) -> (buckets: [SpeakerFactBucket], distinctNamedCount: Int) {
+        var order: [String] = []
+        var grouped: [String: (display: String, confirmed: Bool, facts: [MeetingFact])] = [:]
+        var unattributed: [MeetingFact] = []
+
+        for fact in facts {
+            // Group commitments by explicit `owner` when present (so Alice assigning Bob a task lands on Bob's card!).
+            let attributedPerson: String?
+            let attributedConfirmed: Bool
+            if fact.kind == .commitment, let explicitOwner = fact.owner, !explicitOwner.isEmpty {
+                attributedPerson = explicitOwner
+                attributedConfirmed = fact.ownerConfirmed
+            } else {
+                attributedPerson = fact.speaker
+                attributedConfirmed = fact.speakerConfirmed
+            }
+
+            if let canonical = MeetingReportFieldSanitizer.canonicalizeSpeaker(
+                attributedPerson,
+                declaredParticipants: declaredParticipants,
+                confirmedLabels: confirmedLabels
+            ) {
+                // Preserve prior fuzzy-match `isConfirmed == false` (never promote a previously fuzzy match on second pass!).
+                let finalConfirmed = canonical.isConfirmed && attributedConfirmed
+                let key = canonical.name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "fr"))
+                if grouped[key] == nil {
+                    order.append(key)
+                    grouped[key] = (canonical.name, finalConfirmed, [fact])
+                } else {
+                    grouped[key]!.facts.append(fact)
+                    if finalConfirmed { grouped[key]!.confirmed = true }
+                }
+            } else {
+                unattributed.append(fact)
+            }
+        }
+
+        // Keep speakers with >= 2 facts (or declared/confirmed speakers with >= 1 fact) so fleeting mentioned names don't spawn bogus cards.
+        let declaredKeys = Set((declaredParticipants + confirmedLabels).map {
+            $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "fr"))
+        })
+
+        var buckets: [SpeakerFactBucket] = []
+        for key in order {
+            guard let entry = grouped[key] else { continue }
+            if entry.facts.count >= 2 || declaredKeys.contains(key) {
+                buckets.append(SpeakerFactBucket(name: entry.display, isConfirmed: entry.confirmed, facts: entry.facts))
+            } else {
+                unattributed.append(contentsOf: entry.facts)
+            }
+        }
+
+        let distinctNamed = buckets.count
+        if !buckets.isEmpty && unattributed.count >= 3 {
+            buckets.append(SpeakerFactBucket(
+                name: L10n.tr("report.speaker.unidentified"),
+                isConfirmed: false,
+                facts: unattributed
+            ))
+        }
+        return (buckets, distinctNamed)
     }
 
     private func reduceChunkResultsHierarchically(
         title: String?,
         chunkResults: [ChunkExtractionResult],
         languageCode: String,
+        targetDigestBudget: Int,
         currentStep: inout Int,
         totalSteps: Int,
+        deterministicFallbacks: inout Int,
         onProgress: @escaping @Sendable (Int, Int) async -> Void
     ) async throws -> [ChunkExtractionResult] {
         var current = chunkResults
         var round = 0
 
-        while (current.count > maxReductionFanIn || Self.estimatedDigestCharacters(for: current) > maxReductionDigestCharacters)
+        while (current.count > maxReductionFanIn || Self.estimatedDigestCharacters(for: current) > targetDigestBudget)
             && current.count > 1
             && round < 6 {
             round += 1
             let batches = Self.partitionForReduction(
                 current,
                 maxFanIn: maxReductionFanIn,
-                maxDigestChars: maxReductionDigestCharacters
+                maxDigestChars: targetDigestBudget
             )
-            // Guard against non-shrinking single-item batches
             guard batches.count < current.count else { break }
 
             var nextLevel: [ChunkExtractionResult] = []
@@ -631,18 +1777,25 @@ final class MeetingReportGenerator: Sendable {
                         try await self.backend.synthesizeFinal(
                             title: title,
                             chunkResults: batch,
+                            participantSummaries: [],
                             markersContext: "",
-                            languageCode: languageCode
+                            languageCode: languageCode,
+                            longMeeting: false
                         )
                     }
                 } catch MeetingReportError.safetyFiltered, MeetingReportError.contextExceeded {
-                    batchReport = Self.mergeDeterministically(batch)
+                    deterministicFallbacks += 1
+                    batchReport = Self.mergeDeterministically(batch, participantSummaries: [], maxKeyPoints: 5)
                 }
+                let mergedSpeakers = Self.deduplicateStrings(batch.flatMap(\.activeSpeakers))
+                // Bound reduced summary & points strictly so subsequent rounds always converge within budget.
                 nextLevel.append(ChunkExtractionResult(
-                    summary: batchReport.executiveSummary,
-                    keyPoints: Array(batchReport.keyPoints.prefix(6)),
-                    decisions: batchReport.decisions,
-                    actions: batchReport.actions
+                    summary: String(batchReport.executiveSummary.prefix(500)),
+                    keyPoints: Array(batchReport.keyPoints.prefix(5)),
+                    decisions: Array(Self.deduplicateStrings(batch.flatMap(\.decisions)).prefix(6)),
+                    actions: Self.deduplicateActions(batch.flatMap(\.actions)),
+                    facts: [],
+                    activeSpeakers: mergedSpeakers
                 ))
             }
             current = nextLevel
@@ -651,100 +1804,97 @@ final class MeetingReportGenerator: Sendable {
         return current
     }
 
+    static func estimatedDigestCharacters(for chunks: [ChunkExtractionResult]) -> Int {
+        chunks.reduce(0) { acc, chunk in
+            acc + 50
+                + min(500, chunk.summary.count)
+                + chunk.keyPoints.prefix(4).reduce(0) { $0 + $1.count + 3 }
+                + chunk.decisions.prefix(3).reduce(0) { $0 + $1.count + 3 }
+        }
+    }
+
     static func partitionForReduction(
         _ items: [ChunkExtractionResult],
         maxFanIn: Int,
         maxDigestChars: Int
     ) -> [[ChunkExtractionResult]] {
         var batches: [[ChunkExtractionResult]] = []
-        var currentBatch: [ChunkExtractionResult] = []
+        var current: [ChunkExtractionResult] = []
         var currentChars = 0
-
         for item in items {
-            let itemChars = estimatedDigestCharacters(for: item)
-            let wouldExceedCount = currentBatch.count >= maxFanIn
-            let wouldExceedChars = !currentBatch.isEmpty && (currentChars + itemChars > maxDigestChars)
-            if wouldExceedCount || (wouldExceedChars && currentBatch.count >= 2) {
-                batches.append(currentBatch)
-                currentBatch = [item]
+            let itemChars = estimatedDigestCharacters(for: [item])
+            // Guarantee strict convergence: allow at least 2 items per batch when items.count >= 2 so reduction never stalls.
+            let canSplit = current.count >= max(2, min(maxFanIn, 2))
+            if canSplit && (current.count >= maxFanIn || currentChars + itemChars > maxDigestChars) {
+                batches.append(current)
+                current = [item]
                 currentChars = itemChars
             } else {
-                currentBatch.append(item)
+                current.append(item)
                 currentChars += itemChars
             }
         }
-        if !currentBatch.isEmpty {
-            batches.append(currentBatch)
+        if !current.isEmpty {
+            batches.append(current)
         }
         return batches
-    }
-
-    static func estimatedDigestCharacters(for chunk: ChunkExtractionResult) -> Int {
-        var count = 48 + chunk.summary.count
-        for p in chunk.keyPoints { count += p.count + 3 }
-        for d in chunk.decisions { count += d.count + 3 }
-        for a in chunk.actions {
-            count += a.task.count + (a.owner?.count ?? 0) + (a.dueDate?.count ?? 0) + 10
-        }
-        return count
-    }
-
-    static func estimatedDigestCharacters(for chunks: [ChunkExtractionResult]) -> Int {
-        chunks.reduce(0) { $0 + estimatedDigestCharacters(for: $1) }
     }
 
     private static func estimatedReductionSteps(chunkCount: Int, fanIn: Int) -> Int {
         guard chunkCount > fanIn else { return 0 }
         var steps = 0
-        var remaining = chunkCount
-        var guardRounds = 0
-        while remaining > fanIn && guardRounds < 6 {
-            let groups = Int(ceil(Double(remaining) / Double(fanIn)))
-            steps += groups
-            remaining = groups
-            guardRounds += 1
+        var n = chunkCount
+        while n > fanIn {
+            let next = Int(ceil(Double(n) / Double(fanIn)))
+            steps += next
+            if next >= n { break }
+            n = next
         }
         return steps
     }
 
     private func withRateLimitRetry<T: Sendable>(
-        maxRetries: Int = 2,
-        _ operation: () async throws -> T
+        maxAttempts: Int = 3,
+        operation: () async throws -> T
     ) async throws -> T {
         var attempt = 0
         while true {
-            try Task.checkCancellation()
             do {
                 return try await operation()
             } catch MeetingReportError.rateLimited {
-                guard attempt < maxRetries else {
+                attempt += 1
+                if attempt >= maxAttempts {
                     throw MeetingReportError.rateLimited
                 }
-                let delayMs = retryBaseDelayMilliseconds * UInt64(1 << attempt)
-                attempt += 1
-                if delayMs > 0 {
-                    try await Task.sleep(for: .milliseconds(delayMs))
-                }
+                let delayMs = retryBaseDelayMilliseconds * UInt64(1 << (attempt - 1))
+                try await Task.sleep(for: .milliseconds(Int64(delayMs)))
             }
         }
     }
 
+    /// Extracts one chunk with rate-limit retry + recursive halving on context overflow or isolated guardrail refusal.
     private func extractChunkResilient(
         text: String,
         markersContext: String,
+        title: String?,
+        participants: [String],
+        previousContext: String?,
         languageCode: String,
         depth: Int,
         sawSafetyFilter: inout Bool
     ) async throws -> (results: [ChunkExtractionResult], processedCount: Int, skippedCount: Int) {
         do {
-            let extracted = try await withRateLimitRetry {
+            let res = try await withRateLimitRetry {
                 try await self.backend.extractChunk(
                     text: text,
                     markersContext: markersContext,
+                    title: title,
+                    participants: participants,
+                    previousContext: previousContext,
                     languageCode: languageCode
                 )
             }
-            return ([extracted], 1, 0)
+            return ([res], 1, 0)
         } catch MeetingReportError.contextExceeded {
             guard depth < 2, text.count >= 600 else { return ([], 0, 1) }
             let subChunks = Self.splitIntoChunks(text, maxCharacters: max(400, text.count / 2))
@@ -757,6 +1907,9 @@ final class MeetingReportGenerator: Sendable {
                 let subOut = try await extractChunkResilient(
                     text: sub,
                     markersContext: markersContext,
+                    title: title,
+                    participants: participants,
+                    previousContext: previousContext,
                     languageCode: languageCode,
                     depth: depth + 1,
                     sawSafetyFilter: &sawSafetyFilter
@@ -779,6 +1932,9 @@ final class MeetingReportGenerator: Sendable {
                 let subOut = try await extractChunkResilient(
                     text: sub,
                     markersContext: markersContext,
+                    title: title,
+                    participants: participants,
+                    previousContext: previousContext,
                     languageCode: languageCode,
                     depth: depth + 1,
                     sawSafetyFilter: &sawSafetyFilter
@@ -791,35 +1947,60 @@ final class MeetingReportGenerator: Sendable {
         }
     }
 
-    private static func mergeDeterministically(_ chunks: [ChunkExtractionResult]) -> MeetingReport {
-        var seenPoints = Set<String>()
-        var points: [String] = []
-        var seenDecisions = Set<String>()
-        var decisions: [String] = []
-        var seenActions = Set<String>()
-        var actions: [MeetingAction] = []
-
-        for chunk in chunks {
-            for p in chunk.keyPoints where seenPoints.insert(p.lowercased()).inserted {
-                points.append(p)
-            }
-            for d in chunk.decisions where seenDecisions.insert(d.lowercased()).inserted {
-                decisions.append(d)
-            }
-            for a in chunk.actions {
-                let key = "\(a.task.lowercased())|\((a.owner ?? "").lowercased())"
-                if seenActions.insert(key).inserted {
-                    actions.append(a)
-                }
+    private static func deduplicateStrings(_ items: [String]) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for raw in items {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  !MeetingReportFieldSanitizer.isTechnicalLogisticsNoise(trimmed) else { continue }
+            let key = trimmed.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "fr"))
+            if seen.insert(key).inserted {
+                out.append(trimmed)
             }
         }
+        return out
+    }
+
+    private static func deduplicateActions(_ items: [MeetingAction]) -> [MeetingAction] {
+        var seen = Set<String>()
+        var out: [MeetingAction] = []
+        for item in items {
+            let owner = MeetingReportFieldSanitizer.cleanOptionalField(item.owner)
+            let due = MeetingReportFieldSanitizer.cleanOptionalField(item.dueDate)
+            let task = MeetingReportFieldSanitizer.cleanTaskText(item.task, owner: owner, dueDate: due)
+            guard !task.isEmpty,
+                  !MeetingReportFieldSanitizer.isTechnicalLogisticsNoise(task) else { continue }
+            let key = "\(task.lowercased())|\((owner ?? "").lowercased())|\((due ?? "").lowercased())"
+            if seen.insert(key).inserted {
+                out.append(MeetingAction(
+                    id: item.id,
+                    task: task,
+                    owner: owner,
+                    dueDate: due,
+                    isCompleted: item.isCompleted,
+                    evidenceQuote: item.evidenceQuote,
+                    timestamp: item.timestamp
+                ))
+            }
+        }
+        return out
+    }
+
+    private static func mergeDeterministically(
+        _ chunks: [ChunkExtractionResult],
+        participantSummaries: [ParticipantSummary],
+        maxKeyPoints: Int
+    ) -> MeetingReport {
+        let points = deduplicateStrings(chunks.flatMap(\.keyPoints))
+        let decisions = deduplicateStrings(chunks.flatMap(\.decisions))
+        let actions = deduplicateActions(chunks.flatMap(\.actions))
 
         let nonEmptySummaries = chunks.map(\.summary).filter { !$0.isEmpty }
         let selectedSummaries: [String]
         if nonEmptySummaries.count <= 3 {
             selectedSummaries = nonEmptySummaries
         } else {
-            // Preserve beginning, middle, and closing conclusions instead of truncating to the opening.
             let midIndex = nonEmptySummaries.count / 2
             selectedSummaries = [
                 nonEmptySummaries[0],
@@ -830,9 +2011,10 @@ final class MeetingReportGenerator: Sendable {
 
         return MeetingReport(
             executiveSummary: selectedSummaries.joined(separator: " "),
-            keyPoints: Array(points.prefix(8)),
+            keyPoints: Array(points.prefix(maxKeyPoints)),
             decisions: decisions,
-            actions: actions
+            actions: actions,
+            participantsSummary: participantSummaries.isEmpty ? nil : participantSummaries
         )
     }
 }
@@ -848,6 +2030,9 @@ enum MeetingMarkdownExporter {
         lines.append("- **\(L10n.tr("md.date"))**: \(dateStr)")
         lines.append("- **\(L10n.tr("md.duration"))**: \(record.formattedDuration)")
         lines.append("- **\(L10n.tr("md.language"))**: \(langStr)")
+        if let participants = record.participants, !participants.isEmpty {
+            lines.append("- **\(L10n.tr("report.section.participants"))**: \(participants.joined(separator: ", "))")
+        }
         lines.append("")
 
         if let report = record.meetingReport {
@@ -855,6 +2040,35 @@ enum MeetingMarkdownExporter {
             lines.append("")
             lines.append(report.executiveSummary.isEmpty ? L10n.tr("report.empty.summary") : report.executiveSummary)
             lines.append("")
+
+            if let pSummaries = report.participantsSummary, !pSummaries.isEmpty {
+                lines.append("## \(L10n.tr("report.section.participants"))")
+                lines.append("")
+                for p in pSummaries {
+                    let suffix = p.isConfirmed ? "" : " (*\(L10n.tr("report.speaker.to_confirm"))*)"
+                    lines.append("### \(p.name)\(suffix)")
+                    lines.append("")
+                    if !p.summary.isEmpty {
+                        lines.append(p.summary)
+                        lines.append("")
+                    }
+                    if !p.achievements.isEmpty {
+                        lines.append("**\(L10n.tr("report.participant.achievements"))**")
+                        for item in p.achievements { lines.append("- \(item)") }
+                        lines.append("")
+                    }
+                    if !p.objectives.isEmpty {
+                        lines.append("**\(L10n.tr("report.participant.objectives"))**")
+                        for item in p.objectives { lines.append("- \(item)") }
+                        lines.append("")
+                    }
+                    if !p.commitments.isEmpty {
+                        lines.append("**\(L10n.tr("report.participant.commitments"))**")
+                        for item in p.commitments { lines.append("- \(item)") }
+                        lines.append("")
+                    }
+                }
+            }
 
             lines.append("## \(L10n.tr("report.section.key_points"))")
             lines.append("")
@@ -866,6 +2080,15 @@ enum MeetingMarkdownExporter {
                 }
             }
             lines.append("")
+
+            if let recs = report.recommendations, !recs.isEmpty {
+                lines.append("## \(L10n.tr("report.section.recommendations"))")
+                lines.append("")
+                for rec in recs {
+                    lines.append("- \(rec)")
+                }
+                lines.append("")
+            }
 
             lines.append("## \(L10n.tr("report.section.decisions"))")
             lines.append("")
@@ -887,7 +2110,8 @@ enum MeetingMarkdownExporter {
                     let check = action.isCompleted ? "x" : " "
                     let owner = action.owner ?? L10n.tr("report.action.unassigned")
                     let due = action.dueDate.map { L10n.tr("md.due_inline", $0) } ?? ""
-                    lines.append("- [\(check)] \(action.task) (*\(owner)*\(due))")
+                    let ts = action.timestamp.map { " `\(DurationFormatter.clock($0))`" } ?? ""
+                    lines.append("- [\(check)] \(action.task) (*\(owner)*\(due))\(ts)")
                 }
             }
             lines.append("")
@@ -915,13 +2139,16 @@ enum MeetingMarkdownExporter {
         if let segments = record.segments, !segments.isEmpty {
             let distinctLangs = Set(segments.compactMap { $0.languageCode?.lowercased() })
             let showLangTag = distinctLangs.count > 1
-            for seg in segments {
+            for seg in segments where seg.isSpeech {
                 let clock = DurationFormatter.clock(seg.timestamp)
-                if showLangTag, let code = seg.languageCode?.uppercased(), !code.isEmpty {
-                    lines.append("**[\(clock) · \(code)]** \(seg.text)")
-                } else {
-                    lines.append("**[\(clock)]** \(seg.text)")
+                var headerParts = [clock]
+                if let spk = seg.displaySpeakerLabel {
+                    headerParts.append(spk)
                 }
+                if showLangTag, let code = seg.languageCode?.uppercased(), !code.isEmpty {
+                    headerParts.append(code)
+                }
+                lines.append("**[\(headerParts.joined(separator: " · "))]** \(seg.text)")
                 lines.append("")
             }
         } else {
@@ -943,8 +2170,11 @@ enum MeetingMarkdownExporter {
     static func writeTemporaryMarkdownFile(for record: DictationRecord) -> URL? {
         let content = render(record: record)
         let filename = suggestedFilename(for: record)
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vokel-md-\(UUID().uuidString)", isDirectory: true)
+        let url = dir.appendingPathComponent(filename)
         do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try content.write(to: url, atomically: true, encoding: .utf8)
             return url
         } catch {

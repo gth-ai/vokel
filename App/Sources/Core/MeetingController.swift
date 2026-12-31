@@ -2,6 +2,11 @@ import Foundation
 import Observation
 import UIKit
 
+enum MeetingAudioProcessStage: Equatable, Sendable {
+    case diarizing
+    case retranscribing
+}
+
 enum MeetingPhase: Equatable {
     case idle
     case starting
@@ -66,12 +71,29 @@ final class MeetingController {
     private(set) var captureWarningMessage: String?
     private(set) var recoveredMeetingsCount: Int = 0
 
-    // Decoupled report generation & post-meeting audio encoding progress per recordID
+    // Decoupled report generation, post-meeting audio encoding, diarization, and refined re-ASR progress per recordID
     private(set) var reportProgress: [UUID: (current: Int, total: Int)] = [:]
     private(set) var encodingAudioRecordIDs: Set<UUID> = []
+    private(set) var audioProcessingProgress: [UUID: (stage: MeetingAudioProcessStage, progress: Double)] = [:]
+    private(set) var audioProcessingError: [UUID: String] = [:]
     private var reportTasks: [UUID: Task<Void, Never>] = [:]
     private var reportTaskTokens: [UUID: UUID] = [:]
     private var reportBackgroundTasks: [UUID: UIBackgroundTaskIdentifier] = [:]
+    private var audioProcessingTasks: [UUID: Task<Void, Never>] = [:]
+    private var audioProcessingTokens: [UUID: UUID] = [:]
+    private var audioBackgroundTasks: [UUID: UIBackgroundTaskIdentifier] = [:]
+    private var sessionParticipants: [String] = []
+    private var sessionVocabulary: [String] = []
+    private var sessionReportTemplate: MeetingReportTemplate = .auto
+
+    /// True while a post-meeting audio re-transcription holds `TinyASREngine.shared`.
+    var isRetranscribingAudio: Bool {
+        audioProcessingProgress.values.contains { $0.stage == .retranscribing }
+    }
+
+    var isBusyStartingOrActive: Bool {
+        isActive || isStartingMeeting
+    }
 
     // Internal recording accounting & crash-safe write-ahead journal
     private var isStartingMeeting = false
@@ -200,16 +222,23 @@ final class MeetingController {
                 if existing.audioFilename == nil && session.manifest.saveAudio && !session.audioSegmentURLs.isEmpty {
                     let cafs = session.audioSegmentURLs
                     let encoded = await Task.detached(priority: .utility) {
-                        try? AudioStorage.encodeCAFSegmentsToM4A(
+                        try? AudioStorage.encodeCAFSegmentsToM4AWithStatus(
                             cafURLs: cafs,
                             recordID: sessionID,
-                            deleteSourceOnSuccess: false
+                            deleteSourceOnSuccess: false,
+                            allowTruncatedFinalSegment: true
                         )
                     }.value
                     if let encoded {
-                        dictation.history.updateAudioFilename(id: sessionID, filename: encoded)
-                        dictation.refreshSavedAudioStorage()
-                        MeetingSessionJournal.removeDirectory(session.directory)
+                        if dictation.history.updateAudioFilename(id: sessionID, filename: encoded.filename) {
+                            dictation.refreshSavedAudioStorage()
+                            if !encoded.hadReadError {
+                                MeetingSessionJournal.removeDirectory(session.directory)
+                            }
+                        } else {
+                            // Keep durable CAF directory and remove orphan M4A when history.json write fails.
+                            AudioStorage.deleteFile(named: encoded.filename)
+                        }
                     }
                 } else {
                     MeetingSessionJournal.removeDirectory(session.directory)
@@ -220,6 +249,7 @@ final class MeetingController {
             // Case 2: Crash happened mid-meeting. Recover transcript + audio from durable session directory.
             var recoveredSegments = session.segments
             var recoveredText = recoveredSegments
+                .filter(\.isSpeech)
                 .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
                 .joined(separator: "\n\n")
@@ -253,15 +283,21 @@ final class MeetingController {
             }
 
             var savedFilename: String? = nil
+            var hadAudioReadError = false
             if session.manifest.saveAudio && !session.audioSegmentURLs.isEmpty {
                 let cafs = session.audioSegmentURLs
-                savedFilename = await Task.detached(priority: .utility) {
-                    try? AudioStorage.encodeCAFSegmentsToM4A(
+                let encoded = await Task.detached(priority: .utility) {
+                    try? AudioStorage.encodeCAFSegmentsToM4AWithStatus(
                         cafURLs: cafs,
                         recordID: sessionID,
-                        deleteSourceOnSuccess: false
+                        deleteSourceOnSuccess: false,
+                        allowTruncatedFinalSegment: true
                     )
                 }.value
+                if let encoded {
+                    savedFilename = encoded.filename
+                    hadAudioReadError = encoded.hadReadError
+                }
             }
 
             let resolvedLang: String = {
@@ -279,7 +315,7 @@ final class MeetingController {
                 createdAt: session.manifest.createdAt,
                 kind: .meeting,
                 title: session.manifest.title.isEmpty ? nil : session.manifest.title,
-                text: recoveredText.isEmpty ? L10n.tr("meeting.active.no_speech_placeholder") : recoveredText,
+                text: recoveredText,
                 languageCode: resolvedLang,
                 engineUsed: SpeechEngineChoice.tinyASR.rawValue,
                 audioDurationSeconds: totalDuration,
@@ -289,13 +325,23 @@ final class MeetingController {
                 segments: recoveredSegments.isEmpty ? nil : recoveredSegments,
                 meetingReport: nil,
                 reportStatus: MeetingReportStatus.none,
-                reportError: nil
+                reportError: nil,
+                participants: session.manifest.participants,
+                meetingVocabulary: session.manifest.meetingVocabulary,
+                reportTemplate: session.manifest.reportTemplate
             )
-            dictation.history.append(record)
+            guard dictation.history.append(record) else {
+                // Keep durable session directory intact when HistoryStore fails to persist (e.g. disk full).
+                if let savedFilename {
+                    AudioStorage.deleteFile(named: savedFilename)
+                }
+                errorMessage = dictation.history.lastPersistenceError
+                continue
+            }
             recoveredCount += 1
 
-            // Keep directory only if audio existed and encoding failed, otherwise clean up.
-            if !session.manifest.saveAudio || session.audioSegmentURLs.isEmpty || savedFilename != nil {
+            // Keep directory if audio encoding failed OR suffered a truncated read error; otherwise clean up.
+            if !hadAudioReadError && (!session.manifest.saveAudio || session.audioSegmentURLs.isEmpty || savedFilename != nil) {
                 MeetingSessionJournal.removeDirectory(session.directory)
             }
         }
@@ -313,9 +359,16 @@ final class MeetingController {
         language: DictationLanguage,
         candidateLanguages: [DictationLanguage]? = nil,
         generateReport: Bool,
-        saveAudio: Bool
+        saveAudio: Bool,
+        participants: [String] = [],
+        meetingVocabulary: [String] = [],
+        reportTemplate: MeetingReportTemplate = .auto
     ) async -> Bool {
         guard !isActive && !isStartingMeeting else { return false }
+        guard audioProcessingTasks.isEmpty else {
+            errorMessage = VokelTransferError.transcriptionUnavailableDuringRecording.localizedDescription
+            return false
+        }
         isStartingMeeting = true
         defer { isStartingMeeting = false }
 
@@ -325,8 +378,11 @@ final class MeetingController {
             errorMessage = VokelTransferError.transcriptionUnavailableDuringRecording.localizedDescription
             return false
         }
-        if dictation.phase == .recording || dictation.phase == .starting {
+        if dictation.phase == .recording {
             await dictation.stopAndTranscribe()
+        } else if dictation.phase.isBusy {
+            errorMessage = VokelTransferError.transcriptionUnavailableDuringRecording.localizedDescription
+            return false
         }
         dictation.playback.stop()
         dictation.speechReadout.stop()
@@ -360,6 +416,9 @@ final class MeetingController {
         liveDetectedLanguage = language == .auto ? nil : language.rawValue
         sessionGenerateReport = generateReport
         sessionSaveAudio = saveAudio
+        sessionParticipants = Self.parseTermList(participants, maxCount: 50)
+        sessionVocabulary = Self.parseTermList(meetingVocabulary, maxCount: 100)
+        sessionReportTemplate = reportTemplate
         elapsedSeconds = 0
         accumulatedDuration = 0
         asrSegments = []
@@ -380,7 +439,10 @@ final class MeetingController {
             languageCode: language.rawValue,
             candidateLanguageCodes: effectiveCandidates.map(\.rawValue),
             generateReport: generateReport,
-            saveAudio: saveAudio
+            saveAudio: saveAudio,
+            participants: sessionParticipants.isEmpty ? nil : sessionParticipants,
+            meetingVocabulary: sessionVocabulary.isEmpty ? nil : sessionVocabulary,
+            reportTemplate: sessionReportTemplate
         )
         do {
             journal = try MeetingSessionJournal(manifest: manifest)
@@ -409,14 +471,19 @@ final class MeetingController {
             diskWriter = nil
         }
 
-        let vocabHints: [String]
+        let baseHints: [String]
         if sessionLanguage == .auto {
             var seen = Set<String>()
-            vocabHints = sessionCandidateLanguages.flatMap { dictation.vocabulary.hints(for: $0.rawValue) }
+            baseHints = sessionCandidateLanguages.flatMap { dictation.vocabulary.hints(for: $0.rawValue) }
                 .filter { seen.insert($0.lowercased()).inserted }
         } else {
-            vocabHints = dictation.vocabulary.hints(for: sessionLanguage.rawValue)
+            baseHints = dictation.vocabulary.hints(for: sessionLanguage.rawValue)
         }
+        let vocabHints = Self.combinedASRHints(
+            participants: sessionParticipants,
+            meetingVocabulary: sessionVocabulary,
+            personalHints: baseHints
+        )
 
         // Open audio stream queue and start microphone capture immediately before waiting on TinyASR pack warmup.
         startLiveStream(
@@ -505,7 +572,16 @@ final class MeetingController {
     private func rebuildAndPersistSegmentsIfChanged() {
         let merged = (asrSegments + systemSegments).sorted { $0.timestamp < $1.timestamp }
         segments = merged
-        let sig = "\(merged.count)|\(merged.last?.text ?? "")"
+        var hasher = Hasher()
+        hasher.combine(merged.count)
+        for seg in merged {
+            hasher.combine(Int((seg.timestamp * 10).rounded()))
+            hasher.combine(seg.endTimestamp.map { Int(($0 * 10).rounded()) } ?? -1)
+            hasher.combine(seg.text)
+            hasher.combine(seg.speakerID ?? "")
+            hasher.combine(seg.effectiveKind.rawValue)
+        }
+        let sig = "\(merged.count)|\(hasher.finalize())"
         if sig != lastPersistedSegmentSignature {
             lastPersistedSegmentSignature = sig
             journal?.rewriteSegments(merged)
@@ -580,7 +656,11 @@ final class MeetingController {
         }
         audioLevels = Array(repeating: 0, count: 7)
         let ts = accumulatedDuration
-        systemSegments.append(MeetingSegment(timestamp: ts, text: L10n.tr("meeting.active.interrupted_segment", DurationFormatter.clock(ts))))
+        systemSegments.append(MeetingSegment(
+            timestamp: ts,
+            text: L10n.tr("meeting.active.interrupted_segment", DurationFormatter.clock(ts)),
+            kind: .interruption
+        ))
         rebuildAndPersistSegmentsIfChanged()
         phase = .interrupted(now)
     }
@@ -667,9 +747,14 @@ final class MeetingController {
 
         let dictation = DictationController.shared
         let fallbackCode = resolvedReportLanguageCode(for: sessionLanguage, candidates: sessionCandidateLanguages)
-        let hints = sessionLanguage == .auto
+        let personalHints = sessionLanguage == .auto
             ? sessionCandidateLanguages.flatMap { dictation.vocabulary.hints(for: $0.rawValue) }
             : dictation.vocabulary.hints(for: sessionLanguage.rawValue)
+        let hints = Self.combinedASRHints(
+            participants: sessionParticipants,
+            meetingVocabulary: sessionVocabulary,
+            personalHints: personalHints
+        )
 
         var finalTranscriptText = ""
         var finalResolvedLang = liveDetectedLanguage ?? fallbackCode
@@ -696,7 +781,11 @@ final class MeetingController {
         }
 
         if finalTranscriptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            finalTranscriptText = segments.map(\.text).joined(separator: "\n\n")
+            finalTranscriptText = segments
+                .filter(\.isSpeech)
+                .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: "\n\n")
         }
 
         var cafURLs: [URL] = []
@@ -744,7 +833,7 @@ final class MeetingController {
             createdAt: createdAt,
             kind: .meeting,
             title: finalTitle,
-            text: finalTranscriptText.isEmpty ? L10n.tr("meeting.active.no_speech_placeholder") : finalTranscriptText,
+            text: finalTranscriptText,
             languageCode: langCode,
             engineUsed: SpeechEngineChoice.tinyASR.rawValue,
             audioDurationSeconds: finalDuration,
@@ -754,11 +843,14 @@ final class MeetingController {
             segments: finalSegments.isEmpty ? nil : finalSegments,
             meetingReport: nil,
             reportStatus: shouldGenerateReport ? .generating : MeetingReportStatus.none,
-            reportError: nil
+            reportError: nil,
+            participants: sessionParticipants.isEmpty ? nil : sessionParticipants,
+            meetingVocabulary: sessionVocabulary.isEmpty ? nil : sessionVocabulary,
+            reportTemplate: sessionReportTemplate
         )
 
         // Persist transcript & metadata IMMEDIATELY before encoding AAC audio (zero data loss if killed mid-encode).
-        dictation.history.append(record)
+        let persisted = dictation.history.append(record)
         dictation.refreshSavedAudioStorage()
 
         let sessionDirToCleanup = currentJournal?.directory
@@ -777,6 +869,14 @@ final class MeetingController {
         captureWarningMessage = nil
         audioStallActive = false
         phase = .idle
+
+        guard persisted else {
+            // Preserve durable session directory so next launch crash-recovery can retry saving once disk space is freed.
+            errorMessage = dictation.history.lastPersistenceError
+            cues.play(.error, soundEnabled: dictation.soundsEnabled, hapticsEnabled: dictation.hapticsEnabled)
+            return nil
+        }
+
         cues.notifySuccess(hapticsEnabled: dictation.hapticsEnabled)
 
         if shouldEncodeAudio {
@@ -822,14 +922,20 @@ final class MeetingController {
                 let dictation = DictationController.shared
                 if let filename {
                     if dictation.history.record(for: recordID) != nil {
-                        dictation.history.updateAudioFilename(id: recordID, filename: filename)
-                        dictation.refreshSavedAudioStorage()
+                        if dictation.history.updateAudioFilename(id: recordID, filename: filename) {
+                            dictation.refreshSavedAudioStorage()
+                            // Delete durable CAF session directory ONLY after both AAC encoding AND HistoryStore persistence succeeded.
+                            if let sessionDirectory {
+                                MeetingSessionJournal.removeDirectory(sessionDirectory)
+                            }
+                        } else {
+                            AudioStorage.deleteFile(named: filename)
+                        }
                     } else {
                         AudioStorage.deleteFile(named: filename)
-                    }
-                    // Delete durable CAF session directory ONLY after AAC encoding succeeded.
-                    if let sessionDirectory {
-                        MeetingSessionJournal.removeDirectory(sessionDirectory)
+                        if let sessionDirectory {
+                            MeetingSessionJournal.removeDirectory(sessionDirectory)
+                        }
                     }
                 }
                 let taskToEnd = encodeBGTask
@@ -844,12 +950,14 @@ final class MeetingController {
     // MARK: - Decoupled Hierarchical Meeting Report Generation
 
     func startReportGeneration(for recordID: UUID) {
+        guard audioProcessingProgress[recordID] == nil else { return }
         let history = DictationController.shared.history
         guard let record = history.record(for: recordID) else { return }
 
         reportTasks[recordID]?.cancel()
         let runToken = UUID()
         reportTaskTokens[recordID] = runToken
+        let expectedRevision = record.effectiveSourceRevision
 
         history.updateMeetingReport(id: recordID, report: nil, status: .generating, error: nil)
         reportProgress[recordID] = (0, 1)
@@ -867,6 +975,9 @@ final class MeetingController {
         let text = record.text
         let recordSegments = record.segments
         let markers = record.markers ?? []
+        let participants = record.participants ?? []
+        let template = record.reportTemplate ?? .auto
+        let audioDuration = record.audioDurationSeconds
         let lang = record.languageCode
 
         reportTasks[recordID] = Task { [weak self] in
@@ -884,20 +995,28 @@ final class MeetingController {
                     transcript: text,
                     segments: recordSegments,
                     markers: markers,
+                    participants: participants,
+                    template: template,
+                    audioDurationSeconds: audioDuration,
                     languageCode: lang
                 ) { [weak self] current, total in
                     await self?.setReportProgress(current, total, for: recordID, token: runToken)
                 }
                 guard !Task.isCancelled, self?.reportTaskTokens[recordID] == runToken else { return }
                 let finalStatus: MeetingReportStatus = result.coverage.isPartial ? .partial : .ready
-                DictationController.shared.history.updateMeetingReport(
+                let saved = DictationController.shared.history.updateMeetingReport(
                     id: recordID,
                     report: result.report,
                     status: finalStatus,
                     error: nil,
-                    coverage: result.coverage
+                    coverage: result.coverage,
+                    expectedSourceRevision: expectedRevision
                 )
-                self?.cues.notifySuccess(hapticsEnabled: DictationController.shared.hapticsEnabled)
+                if saved {
+                    self?.cues.notifySuccess(hapticsEnabled: DictationController.shared.hapticsEnabled)
+                } else {
+                    DictationController.shared.history.reconcileStaleGeneratingStatus(id: recordID)
+                }
             } catch is CancellationError {
                 guard self?.reportTaskTokens[recordID] == runToken else { return }
                 let existing = DictationController.shared.history.record(for: recordID)
@@ -905,26 +1024,375 @@ final class MeetingController {
                     guard existing?.meetingReport != nil else { return .none }
                     return existing?.reportCoverage?.isPartial == true ? .partial : .ready
                 }()
-                DictationController.shared.history.updateMeetingReport(
+                let updated = DictationController.shared.history.updateMeetingReport(
                     id: recordID,
                     report: nil,
                     status: fallbackStatus,
-                    error: nil
+                    error: nil,
+                    expectedSourceRevision: expectedRevision
                 )
+                if !updated {
+                    DictationController.shared.history.reconcileStaleGeneratingStatus(id: recordID)
+                }
             } catch {
                 guard self?.reportTaskTokens[recordID] == runToken else { return }
-                DictationController.shared.history.updateMeetingReport(
+                let updated = DictationController.shared.history.updateMeetingReport(
                     id: recordID,
                     report: nil,
                     status: .failed,
-                    error: error.localizedDescription
+                    error: error.localizedDescription,
+                    expectedSourceRevision: expectedRevision
                 )
+                if !updated {
+                    DictationController.shared.history.reconcileStaleGeneratingStatus(id: recordID)
+                }
             }
         }
     }
 
     func cancelReportGeneration(for recordID: UUID) {
         reportTasks[recordID]?.cancel()
+    }
+
+    // MARK: - Lot 3: On-Device Speaker Diarization & Refined Post-Meeting Re-Transcription
+
+    var isDiarizationSupported: Bool {
+        LocalSpeakerDiarizer.shared.modelsAvailable
+    }
+
+    func cancelAudioProcessing(for recordID: UUID) {
+        audioProcessingTasks[recordID]?.cancel()
+    }
+
+    private func beginAudioBackgroundTask(for recordID: UUID, token: UUID) {
+        endAudioBackgroundTask(for: recordID)
+        let bgID = UIApplication.shared.beginBackgroundTask(withName: "Vokel.AudioProcessing.\(recordID.uuidString)") { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.audioProcessingTokens[recordID] == token else { return }
+                self.audioProcessingTasks[recordID]?.cancel()
+                self.audioProcessingError[recordID] = L10n.tr("diarization.error.background_expired")
+                self.endAudioBackgroundTask(for: recordID)
+            }
+        }
+        audioBackgroundTasks[recordID] = bgID
+    }
+
+    private func endAudioBackgroundTask(for recordID: UUID) {
+        guard let id = audioBackgroundTasks.removeValue(forKey: recordID), id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+    }
+
+    /// Runs 100% local CoreML neural speaker diarization (PyAnnote 3.0 + WeSpeaker INT8) on the saved `.m4a`
+    /// and aligns detected speakers onto the record's timed segments off `MainActor`.
+    func runLocalDiarization(for recordID: UUID) {
+        let dictation = DictationController.shared
+        guard !isActive && !isStartingMeeting && dictation.phase == .idle
+                && !dictation.isTranscribingImportedAudio && !KeyboardSessionServer.shared.isActiveOrArming else {
+            audioProcessingError[recordID] = VokelTransferError.transcriptionUnavailableDuringRecording.localizedDescription
+            return
+        }
+        guard let record = dictation.history.record(for: recordID),
+              let filename = record.audioFilename else {
+            audioProcessingError[recordID] = L10n.tr("transfer.error.missing_source_audio")
+            return
+        }
+        let audioURL = AudioStorage.fileURL(for: filename)
+        guard FileManager.default.fileExists(atPath: audioURL.path) else {
+            audioProcessingError[recordID] = L10n.tr("transfer.error.missing_source_audio")
+            return
+        }
+
+        audioProcessingTasks[recordID]?.cancel()
+        let token = UUID()
+        audioProcessingTokens[recordID] = token
+        audioProcessingError.removeValue(forKey: recordID)
+        audioProcessingProgress[recordID] = (.diarizing, 0.0)
+        beginAudioBackgroundTask(for: recordID, token: token)
+
+        // Only pass expectedSpeakerCount when >= 2 participants are declared (naming 1 voice must never crush 3 speakers!).
+        let declaredCount = record.participants?.count ?? 0
+        let expectedSpeakers: Int? = declaredCount >= 2 ? declaredCount : nil
+        let existingProfiles = record.speakerProfiles ?? []
+        let existingSegments = record.segments ?? []
+
+        audioProcessingTasks[recordID] = Task { [weak self] in
+            defer {
+                if self?.audioProcessingTokens[recordID] == token {
+                    self?.audioProcessingTokens.removeValue(forKey: recordID)
+                    self?.audioProcessingTasks.removeValue(forKey: recordID)
+                    self?.audioProcessingProgress.removeValue(forKey: recordID)
+                    self?.endAudioBackgroundTask(for: recordID)
+                }
+            }
+            do {
+                let result = try await LocalSpeakerDiarizer.shared.diarize(
+                    audioURL: audioURL,
+                    expectedSpeakerCount: expectedSpeakers
+                ) { [weak controller = self] progress in
+                    Task { @MainActor in
+                        guard controller?.audioProcessingTokens[recordID] == token else { return }
+                        controller?.audioProcessingProgress[recordID] = (.diarizing, progress)
+                    }
+                }
+                try Task.checkCancellation()
+
+                // Perform temporal speaker matching & two-pointer segment alignment OFF MainActor.
+                let (mergedProfiles, alignedSegments): ([MeetingSpeakerProfile], [MeetingSegment]?) = await Task.detached(priority: .userInitiated) {
+                    let matched = LocalSpeakerDiarizer.matchPreservedSpeakerNames(
+                        previousProfiles: existingProfiles,
+                        previousSegments: existingSegments,
+                        newProfiles: result.profiles,
+                        newTurns: result.turns
+                    )
+                    let speechSegments = existingSegments.filter(\.isSpeech)
+                    let aligned: [MeetingSegment]? = speechSegments.count >= 2
+                        ? LocalSpeakerDiarizer.assignSpeakers(
+                            to: existingSegments,
+                            turns: result.turns,
+                            profiles: matched
+                        )
+                        : nil
+                    return (matched, aligned)
+                }.value
+
+                try Task.checkCancellation()
+                guard self?.audioProcessingTokens[recordID] == token else { return }
+
+                let saved = DictationController.shared.history.updateDiarization(
+                    id: recordID,
+                    speakerProfiles: mergedProfiles,
+                    segments: alignedSegments
+                )
+                guard saved else {
+                    self?.audioProcessingError[recordID] = DictationController.shared.history.lastPersistenceError
+                        ?? L10n.tr("transfer.error.unreadable_file")
+                    return
+                }
+                self?.cues.notifySuccess(hapticsEnabled: DictationController.shared.hapticsEnabled)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self?.audioProcessingTokens[recordID] == token else { return }
+                self?.audioProcessingError[recordID] = error.localizedDescription
+            }
+        }
+    }
+
+    /// Re-transcribes the saved `.m4a` locally with TinyASR full-context beam decoding using the meeting's
+    /// participants + custom vocabulary hints, persists the refined transcript FIRST (rejecting empty output
+    /// and preserving interruption markers + previous backup), and then runs optional CoreML speaker diarization
+    /// in a separate error boundary so diarization failure never discards a valid transcript.
+    func runRefinedRetranscription(for recordID: UUID, alsoDiarize: Bool = true) {
+        let dictation = DictationController.shared
+        guard !isActive && !isStartingMeeting && dictation.phase == .idle
+                && !dictation.isTranscribingImportedAudio && !KeyboardSessionServer.shared.isActiveOrArming
+                && !isRetranscribingAudio else {
+            audioProcessingError[recordID] = VokelTransferError.transcriptionUnavailableDuringRecording.localizedDescription
+            return
+        }
+        guard let record = dictation.history.record(for: recordID),
+              let filename = record.audioFilename else {
+            audioProcessingError[recordID] = L10n.tr("transfer.error.missing_source_audio")
+            return
+        }
+        let audioURL = AudioStorage.fileURL(for: filename)
+        guard FileManager.default.fileExists(atPath: audioURL.path) else {
+            audioProcessingError[recordID] = L10n.tr("transfer.error.missing_source_audio")
+            return
+        }
+
+        // Reserve resource synchronously BEFORE any suspension point.
+        audioProcessingTasks[recordID]?.cancel()
+        reportTasks[recordID]?.cancel()
+        let token = UUID()
+        audioProcessingTokens[recordID] = token
+        audioProcessingError.removeValue(forKey: recordID)
+        audioProcessingProgress[recordID] = (.retranscribing, 0.0)
+        beginAudioBackgroundTask(for: recordID, token: token)
+
+        let existingSegments = record.segments ?? []
+        let preservedNonSpeechSegments = existingSegments.filter { !$0.isSpeech }
+        let distinctSpeechLangs = Set(
+            existingSegments
+                .filter(\.isSpeech)
+                .compactMap { $0.languageCode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty && $0 != "auto" && DictationLanguage(rawValue: $0) != nil }
+        )
+        let langChoice: DictationLanguage
+        if distinctSpeechLangs.count > 1 {
+            langChoice = .auto
+        } else if distinctSpeechLangs.count == 1, let singleSegLang = distinctSpeechLangs.first,
+                  let parsedSegLang = DictationLanguage(rawValue: singleSegLang) {
+            // Prefer the actual spoken segment language over the UI report language (e.g. English Auto meeting on French iOS).
+            langChoice = parsedSegLang
+        } else {
+            langChoice = DictationLanguage(rawValue: record.languageCode) ?? .auto
+        }
+        let fallbackCode: String = {
+            if langChoice != .auto { return langChoice.rawValue }
+            return record.languageCode.isEmpty ? "fr" : record.languageCode
+        }()
+        let candidates = Array(Set(Array(distinctSpeechLangs) + meetingCandidateLanguages.map(\.rawValue))).sorted()
+
+        let participants = record.participants ?? []
+        let meetingVocab = record.meetingVocabulary ?? []
+        let personalHints = dictation.vocabulary.hints(for: fallbackCode)
+        let combinedHints = Self.combinedASRHints(
+            participants: participants,
+            meetingVocabulary: meetingVocab,
+            personalHints: personalHints
+        )
+        let existingProfiles = record.speakerProfiles ?? []
+        let shouldDiarize = alsoDiarize && LocalSpeakerDiarizer.shared.modelsAvailable
+
+        audioProcessingTasks[recordID] = Task { [weak self] in
+            defer {
+                if self?.audioProcessingTokens[recordID] == token {
+                    self?.audioProcessingTokens.removeValue(forKey: recordID)
+                    self?.audioProcessingTasks.removeValue(forKey: recordID)
+                    self?.audioProcessingProgress.removeValue(forKey: recordID)
+                    self?.endAudioBackgroundTask(for: recordID)
+                }
+            }
+            do {
+                let asrResult = try await self?.engine.transcribeAudioFile(
+                    at: audioURL,
+                    language: langChoice,
+                    candidateCodes: candidates,
+                    autoFallbackCode: fallbackCode,
+                    vocabulary: combinedHints
+                ) { [weak controller = self] progress in
+                    Task { @MainActor in
+                        guard controller?.audioProcessingTokens[recordID] == token else { return }
+                        controller?.audioProcessingProgress[recordID] = (.retranscribing, progress)
+                    }
+                }
+                try Task.checkCancellation()
+                guard let asrResult, self?.audioProcessingTokens[recordID] == token else { return }
+
+                let refinedText = asrResult.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !refinedText.isEmpty else {
+                    throw TinyASRError.emptyAudio
+                }
+
+                let mergedSpeechAndSystem = (asrResult.segments + preservedNonSpeechSegments)
+                    .sorted { $0.timestamp < $1.timestamp }
+
+                // Stage 1: Persist refined ASR FIRST so diarization errors/cancellations can never lose a good transcript!
+                let history = DictationController.shared.history
+                guard history.updateRefinedTranscript(
+                    id: recordID,
+                    text: refinedText,
+                    segments: mergedSpeechAndSystem,
+                    languageCode: asrResult.resolvedLanguage,
+                    processingSeconds: asrResult.processingSeconds
+                ) else {
+                    self?.audioProcessingError[recordID] = history.lastPersistenceError
+                        ?? L10n.tr("transfer.error.unreadable_file")
+                    return
+                }
+                DictationController.shared.syncActiveRecordAfterExternalUpdate(recordID: recordID)
+
+                // Stage 2: Optional on-device CoreML diarization in an isolated error boundary.
+                if shouldDiarize {
+                    self?.audioProcessingProgress[recordID] = (.diarizing, 0.0)
+                    let expectedCount: Int? = participants.count >= 2 ? participants.count : nil
+                    do {
+                        let diarization = try await LocalSpeakerDiarizer.shared.diarize(
+                            audioURL: audioURL,
+                            expectedSpeakerCount: expectedCount
+                        ) { [weak controller = self] progress in
+                            Task { @MainActor in
+                                guard controller?.audioProcessingTokens[recordID] == token else { return }
+                                controller?.audioProcessingProgress[recordID] = (.diarizing, progress)
+                            }
+                        }
+                        try Task.checkCancellation()
+
+                        let (matchedProfiles, speakerSegments): ([MeetingSpeakerProfile], [MeetingSegment]) = await Task.detached(priority: .userInitiated) {
+                            let matched = LocalSpeakerDiarizer.matchPreservedSpeakerNames(
+                                previousProfiles: existingProfiles,
+                                previousSegments: existingSegments,
+                                newProfiles: diarization.profiles,
+                                newTurns: diarization.turns
+                            )
+                            let alignedSpeech: [MeetingSegment]
+                            if !asrResult.timedWords.isEmpty {
+                                alignedSpeech = LocalSpeakerDiarizer.buildSpeakerAlignedSegments(
+                                    from: asrResult.timedWords,
+                                    languageCode: asrResult.resolvedLanguage,
+                                    turns: diarization.turns,
+                                    profiles: matched,
+                                    leadSilenceSeconds: 0.3
+                                )
+                            } else {
+                                alignedSpeech = LocalSpeakerDiarizer.assignSpeakers(
+                                    to: asrResult.segments,
+                                    turns: diarization.turns,
+                                    profiles: matched
+                                )
+                            }
+                            let combined = (alignedSpeech + preservedNonSpeechSegments)
+                                .sorted { $0.timestamp < $1.timestamp }
+                            return (matched, combined)
+                        }.value
+
+                        try Task.checkCancellation()
+                        guard self?.audioProcessingTokens[recordID] == token else { return }
+                        if !history.updateDiarization(
+                            id: recordID,
+                            speakerProfiles: matchedProfiles,
+                            segments: speakerSegments
+                        ) {
+                            self?.audioProcessingError[recordID] = history.lastPersistenceError
+                                ?? L10n.tr("transfer.error.unreadable_file")
+                        }
+                    } catch is CancellationError {
+                        // Refined transcript was already persisted cleanly; stop quietly on user cancel.
+                        return
+                    } catch {
+                        // Keep refined transcript intact and surface only the diarization error.
+                        guard self?.audioProcessingTokens[recordID] == token else { return }
+                        self?.audioProcessingError[recordID] = error.localizedDescription
+                        return
+                    }
+                }
+
+                self?.cues.notifySuccess(hapticsEnabled: DictationController.shared.hapticsEnabled)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self?.audioProcessingTokens[recordID] == token else { return }
+                self?.audioProcessingError[recordID] = error.localizedDescription
+            }
+        }
+    }
+
+    static func parseTermList(_ items: [String], maxCount: Int = 100) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for raw in items {
+            let trimmed = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+            guard !trimmed.isEmpty else { continue }
+            let key = trimmed.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            if seen.insert(key).inserted {
+                out.append(trimmed)
+                if out.count >= maxCount { break }
+            }
+        }
+        return out
+    }
+
+    static func splitCommaTerms(_ text: String, maxCount: Int = 100) -> [String] {
+        parseTermList(text.components(separatedBy: CharacterSet(charactersIn: ",;\n")), maxCount: maxCount)
+    }
+
+    static func combinedASRHints(
+        participants: [String],
+        meetingVocabulary: [String],
+        personalHints: [String]
+    ) -> [String] {
+        parseTermList(participants + meetingVocabulary + personalHints, maxCount: 200)
     }
 
     private func setReportProgress(_ current: Int, _ total: Int, for recordID: UUID, token: UUID) {

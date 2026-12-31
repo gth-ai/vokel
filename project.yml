@@ -110,6 +110,9 @@ targets:
       - framework: Frameworks/TinyASR.xcframework
         embed: false
       - sdk: AVFoundation.framework
+      - sdk: Accelerate.framework
+      - sdk: CoreML.framework
+      - sdk: NaturalLanguage.framework
       - sdk: Network.framework
       - sdk: Speech.framework
       - sdk: Translation.framework

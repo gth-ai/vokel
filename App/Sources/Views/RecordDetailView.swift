@@ -33,6 +33,7 @@ struct RecordDetailView: View {
     @State private var showingRegenerateConfirm = false
     @State private var showingDeleteConfirm = false
     @State private var showingTechnicalInfo = false
+    @State private var showingPrepareSheet = false
 
     private var record: DictationRecord? {
         controller.history.record(for: recordID)
@@ -108,6 +109,10 @@ struct RecordDetailView: View {
 
                 if controller.lastImportedRecordID == record.id {
                     importedBanner(for: record)
+                }
+
+                if let work = meetingController.audioProcessingProgress[record.id] {
+                    audioProcessingBanner(stage: work.stage, progress: work.progress, recordID: record.id)
                 }
 
                 if let copiedMessage {
@@ -220,13 +225,23 @@ struct RecordDetailView: View {
                         }
                     }
 
+                    if record.kind == .meeting || record.audioFilename != nil {
+                        Button {
+                            showingPrepareSheet = true
+                        } label: {
+                            Label(L10n.tr("detail.menu.prepare_meeting"), systemImage: "person.2.wave.2")
+                        }
+                    }
+
                     if record.meetingReport != nil {
                         Button {
                             showingRegenerateConfirm = true
                         } label: {
                             Label(L10n.tr("detail.menu.regenerate_report"), systemImage: "sparkles")
                         }
+                        .disabled(meetingController.audioProcessingProgress[record.id] != nil)
                     } else if meetingController.reportProgress[record.id] == nil
+                                && meetingController.audioProcessingProgress[record.id] == nil
                                 && !record.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Button {
                             activePane = .report
@@ -286,6 +301,7 @@ struct RecordDetailView: View {
                 }
                 controller.speechReadout.stop()
                 meetingController.cancelReportGeneration(for: record.id)
+                meetingController.cancelAudioProcessing(for: record.id)
                 controller.history.delete(id: record.id)
                 KeyboardSessionServer.shared.clearSharedLastText()
                 if controller.activeRecordID == record.id {
@@ -297,6 +313,17 @@ struct RecordDetailView: View {
             Button(L10n.tr("common.cancel"), role: .cancel) {}
         } message: {
             Text(L10n.tr("detail.delete.message"))
+        }
+        .sheet(isPresented: $showingPrepareSheet) {
+            MeetingPrepareSheet(
+                recordID: record.id,
+                controller: controller,
+                meetingController: meetingController,
+                onStartReport: {
+                    activePane = .report
+                    meetingController.startReportGeneration(for: record.id)
+                }
+            )
         }
         .sheet(isPresented: $showingTechnicalInfo) {
             NavigationStack {
@@ -338,6 +365,7 @@ struct RecordDetailView: View {
             && hasText
             && record.meetingReport == nil
             && meetingController.reportProgress[record.id] == nil
+            && meetingController.audioProcessingProgress[record.id] == nil
             && meetingController.reportAvailability(for: DictationLanguage(rawValue: record.languageCode) ?? .fr).isAvailable
 
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
@@ -362,18 +390,30 @@ struct RecordDetailView: View {
             }
 
             if canOfferReport {
-                Button {
-                    controller.lastImportedRecordID = nil
-                    activePane = .report
-                    meetingController.startReportGeneration(for: record.id)
-                } label: {
-                    Label(L10n.tr("report.generate_local"), systemImage: "sparkles")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(DesignTokens.Colors.accentOnSolid)
-                        .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.touch)
+                AdaptiveRow(spacing: DesignTokens.Spacing.sm) {
+                    Button {
+                        showingPrepareSheet = true
+                    } label: {
+                        Label(L10n.tr("meeting.prepare.short_cta"), systemImage: "person.2.wave.2")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.touch)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(DesignTokens.Colors.accentTeal)
+
+                    Button {
+                        controller.lastImportedRecordID = nil
+                        activePane = .report
+                        meetingController.startReportGeneration(for: record.id)
+                    } label: {
+                        Label(L10n.tr("report.generate_local"), systemImage: "sparkles")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DesignTokens.Colors.accentOnSolid)
+                            .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.touch)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("vokel.detail.importedGenerateReport")
                 }
-                .buttonStyle(.borderedProminent)
-                .accessibilityIdentifier("vokel.detail.importedGenerateReport")
             }
         }
         .padding(DesignTokens.Spacing.md)
@@ -387,6 +427,36 @@ struct RecordDetailView: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("vokel.detail.importedBanner")
+    }
+
+    private func audioProcessingBanner(stage: MeetingAudioProcessStage, progress: Double, recordID: UUID) -> some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+            HStack(spacing: DesignTokens.Spacing.sm) {
+                ProgressView()
+                    .tint(DesignTokens.Colors.accentTeal)
+                Text(stage == .retranscribing
+                     ? L10n.tr("diarization.progress.retranscribing", Int((progress * 100).rounded()))
+                     : L10n.tr("diarization.progress.diarizing", Int((progress * 100).rounded())))
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(DesignTokens.Colors.inkPrimary)
+                Spacer(minLength: 0)
+                Button(L10n.tr("common.cancel"), role: .destructive) {
+                    meetingController.cancelAudioProcessing(for: recordID)
+                }
+                .font(.footnote.weight(.semibold))
+            }
+            ProgressView(value: progress, total: 1.0)
+                .tint(DesignTokens.Colors.accentTeal)
+        }
+        .padding(DesignTokens.Spacing.md)
+        .background(
+            DesignTokens.Colors.surface,
+            in: RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+                .stroke(DesignTokens.Colors.accentTeal.opacity(DesignTokens.Opacity.borderAccent), lineWidth: 1)
+        )
     }
 
     private func headerSection(for record: DictationRecord) -> some View {
@@ -529,6 +599,63 @@ struct RecordDetailView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
+                if let participantsSummary = report.participantsSummary, !participantsSummary.isEmpty {
+                    reportSectionCard(
+                        title: L10n.tr("report.section.participants"),
+                        icon: "person.2.fill",
+                        iconColor: DesignTokens.Colors.accentTeal,
+                        accessibilityID: "vokel.detail.participantsHeading"
+                    ) {
+                        VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
+                            ForEach(participantsSummary) { participant in
+                                VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+                                    HStack(spacing: DesignTokens.Spacing.sm) {
+                                        Text(participant.name)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(DesignTokens.Colors.accentTeal)
+                                        if !participant.isConfirmed {
+                                            Text(L10n.tr("report.speaker.to_confirm"))
+                                                .font(.caption2.weight(.medium))
+                                                .fontDesign(.monospaced)
+                                                .foregroundStyle(DesignTokens.Colors.inkSecondary)
+                                                .padding(.horizontal, DesignTokens.Spacing.sm)
+                                                .padding(.vertical, DesignTokens.Spacing.xs)
+                                                .background(DesignTokens.Colors.surfaceSecondary, in: Capsule())
+                                        }
+                                    }
+
+                                    if !participant.summary.isEmpty {
+                                        Text(participant.summary)
+                                            .font(.body)
+                                            .foregroundStyle(DesignTokens.Colors.inkPrimary)
+                                            .textSelection(.enabled)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+
+                                    participantSubList(
+                                        title: L10n.tr("report.participant.achievements"),
+                                        items: participant.achievements,
+                                        accent: DesignTokens.Colors.success
+                                    )
+                                    participantSubList(
+                                        title: L10n.tr("report.participant.objectives"),
+                                        items: participant.objectives,
+                                        accent: DesignTokens.Colors.accentTeal
+                                    )
+                                    participantSubList(
+                                        title: L10n.tr("report.participant.commitments"),
+                                        items: participant.commitments,
+                                        accent: DesignTokens.Colors.accent
+                                    )
+                                }
+                                if participant.id != participantsSummary.last?.id {
+                                    Divider().overlay(DesignTokens.Colors.border)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 reportSectionCard(title: L10n.tr("report.section.key_points"), icon: "list.bullet", iconColor: DesignTokens.Colors.accentTeal) {
                     if report.keyPoints.isEmpty {
                         Text(L10n.tr("report.empty.key_points"))
@@ -542,6 +669,25 @@ struct RecordDetailView: View {
                                         .font(.body.weight(.semibold))
                                         .foregroundStyle(DesignTokens.Colors.accentTeal)
                                     Text(point)
+                                        .font(.body)
+                                        .foregroundStyle(DesignTokens.Colors.inkPrimary)
+                                        .textSelection(.enabled)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if let recommendations = report.recommendations, !recommendations.isEmpty {
+                    reportSectionCard(title: L10n.tr("report.section.recommendations"), icon: "lightbulb", iconColor: DesignTokens.Colors.accent) {
+                        VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+                            ForEach(recommendations, id: \.self) { rec in
+                                HStack(alignment: .top, spacing: DesignTokens.Spacing.sm) {
+                                    Text("•")
+                                        .font(.body.weight(.semibold))
+                                        .foregroundStyle(DesignTokens.Colors.accent)
+                                    Text(rec)
                                         .font(.body)
                                         .foregroundStyle(DesignTokens.Colors.inkPrimary)
                                         .textSelection(.enabled)
@@ -584,30 +730,51 @@ struct RecordDetailView: View {
                     } else {
                         VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
                             ForEach(report.actions) { action in
-                                Button {
-                                    controller.history.toggleMeetingAction(recordID: record.id, actionID: action.id)
-                                } label: {
-                                    HStack(alignment: .top, spacing: DesignTokens.Spacing.sm) {
-                                        Image(systemName: action.isCompleted ? "checkmark.square.fill" : "square")
-                                            .font(.title3)
-                                            .foregroundStyle(action.isCompleted ? DesignTokens.Colors.success : DesignTokens.Colors.accent)
-                                        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-                                            Text(action.task)
-                                                .font(.body)
-                                                .strikethrough(action.isCompleted)
-                                                .foregroundStyle(action.isCompleted ? DesignTokens.Colors.inkSecondary : DesignTokens.Colors.inkPrimary)
-                                                .multilineTextAlignment(.leading)
-                                                .fixedSize(horizontal: false, vertical: true)
+                                HStack(alignment: .top, spacing: DesignTokens.Spacing.sm) {
+                                    Button {
+                                        controller.history.toggleMeetingAction(recordID: record.id, actionID: action.id)
+                                    } label: {
+                                        HStack(alignment: .top, spacing: DesignTokens.Spacing.sm) {
+                                            Image(systemName: action.isCompleted ? "checkmark.square.fill" : "square")
+                                                .font(.title3)
+                                                .foregroundStyle(action.isCompleted ? DesignTokens.Colors.success : DesignTokens.Colors.accent)
+                                            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+                                                Text(action.task)
+                                                    .font(.body)
+                                                    .strikethrough(action.isCompleted)
+                                                    .foregroundStyle(action.isCompleted ? DesignTokens.Colors.inkSecondary : DesignTokens.Colors.inkPrimary)
+                                                    .multilineTextAlignment(.leading)
+                                                    .fixedSize(horizontal: false, vertical: true)
 
-                                            Text(actionMeta(action))
-                                                .font(.footnote)
-                                                .foregroundStyle(DesignTokens.Colors.inkSecondary)
+                                                Text(actionMeta(action))
+                                                    .font(.footnote)
+                                                    .foregroundStyle(DesignTokens.Colors.inkSecondary)
+                                            }
+                                            Spacer(minLength: 0)
                                         }
-                                        Spacer(minLength: 0)
+                                        .frame(minHeight: DesignTokens.Target.touch, alignment: .leading)
                                     }
-                                    .frame(minHeight: DesignTokens.Target.touch, alignment: .leading)
+                                    .buttonStyle(.plain)
+
+                                    if let ts = action.timestamp, let audioFile = record.audioFilename {
+                                        Button {
+                                            controller.playback.play(filename: audioFile, from: ts)
+                                        } label: {
+                                            Text(DurationFormatter.clock(ts))
+                                                .font(.caption.monospacedDigit().weight(.semibold))
+                                                .fontDesign(.monospaced)
+                                                .foregroundStyle(DesignTokens.Colors.accentTeal)
+                                                .padding(.horizontal, DesignTokens.Spacing.sm)
+                                                .frame(minWidth: DesignTokens.Target.touch, minHeight: DesignTokens.Target.touch)
+                                                .background(
+                                                    DesignTokens.Colors.accentTeal.opacity(DesignTokens.Opacity.subtleFill),
+                                                    in: RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
+                                                )
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel(L10n.tr("detail.a11y.jump_to_time", DurationFormatter.clock(ts)))
+                                    }
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
                     }
@@ -635,21 +802,59 @@ struct RecordDetailView: View {
                 }
 
                 let hasText = !record.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                Button {
-                    meetingController.startReportGeneration(for: record.id)
-                } label: {
-                    Label(L10n.tr("report.generate_local"), systemImage: "sparkles")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(hasText ? DesignTokens.Colors.accentOnSolid : DesignTokens.Colors.inkSecondary)
-                        .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.touch)
+                let isAudioBusy = meetingController.audioProcessingProgress[record.id] != nil
+                AdaptiveRow(spacing: DesignTokens.Spacing.sm) {
+                    Button {
+                        showingPrepareSheet = true
+                    } label: {
+                        Label(L10n.tr("meeting.prepare.short_cta"), systemImage: "person.2.wave.2")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.touch)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(DesignTokens.Colors.accentTeal)
+
+                    Button {
+                        meetingController.startReportGeneration(for: record.id)
+                    } label: {
+                        Label(L10n.tr("report.generate_local"), systemImage: "sparkles")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle((hasText && !isAudioBusy) ? DesignTokens.Colors.accentOnSolid : DesignTokens.Colors.inkSecondary)
+                            .frame(maxWidth: .infinity, minHeight: DesignTokens.Target.touch)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!hasText || isAudioBusy)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(!hasText)
             }
             .padding(DesignTokens.Spacing.lg)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(DesignTokens.Colors.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous).stroke(DesignTokens.Colors.border, lineWidth: 1))
+        }
+    }
+
+    @ViewBuilder
+    private func participantSubList(title: String, items: [String], accent: Color) -> some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+                Text(title.uppercased())
+                    .font(.caption2.weight(.semibold))
+                    .fontDesign(.monospaced)
+                    .tracking(0.8)
+                    .foregroundStyle(DesignTokens.Colors.inkSecondary)
+                ForEach(items, id: \.self) { item in
+                    HStack(alignment: .top, spacing: DesignTokens.Spacing.sm) {
+                        Text("•")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(accent)
+                        Text(item)
+                            .font(.subheadline)
+                            .foregroundStyle(DesignTokens.Colors.inkPrimary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
         }
     }
 
@@ -690,6 +895,10 @@ struct RecordDetailView: View {
 
     private func transcriptPane(for record: DictationRecord) -> some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
+            if let profiles = record.speakerProfiles, !profiles.isEmpty {
+                speakerStripCard(profiles: profiles, audioFilename: record.audioFilename)
+            }
+
             if let markers = record.markers, !markers.isEmpty {
                 markersSectionCard(markers: markers, audioFilename: record.audioFilename)
             }
@@ -700,13 +909,16 @@ struct RecordDetailView: View {
                     ForEach(segments) { segment in
                         VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
                             let labelText: String = {
-                                let clock = DurationFormatter.clock(segment.timestamp)
-                                if showLangTag, let code = segment.languageCode?.uppercased(), !code.isEmpty {
-                                    return "\(clock) · \(code)"
+                                var parts = [DurationFormatter.clock(segment.timestamp)]
+                                if let spk = segment.displaySpeakerLabel {
+                                    parts.append(spk)
                                 }
-                                return clock
+                                if showLangTag, let code = segment.languageCode?.uppercased(), !code.isEmpty {
+                                    parts.append(code)
+                                }
+                                return parts.joined(separator: " · ")
                             }()
-                            if let filename = record.audioFilename {
+                            if let filename = record.audioFilename, segment.isSpeech {
                                 Button {
                                     controller.playback.play(filename: filename, from: segment.timestamp)
                                 } label: {
@@ -724,8 +936,9 @@ struct RecordDetailView: View {
                             }
 
                             Text(segment.text)
-                                .font(.body)
-                                .foregroundStyle(DesignTokens.Colors.inkPrimary)
+                                .font(segment.isSpeech ? .body : .footnote)
+                                .italic(!segment.isSpeech)
+                                .foregroundStyle(segment.isSpeech ? DesignTokens.Colors.inkPrimary : DesignTokens.Colors.inkSecondary)
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -743,6 +956,50 @@ struct RecordDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(DesignTokens.Colors.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous).stroke(DesignTokens.Colors.border, lineWidth: 1))
+        }
+    }
+
+    private func speakerStripCard(profiles: [MeetingSpeakerProfile], audioFilename: String?) -> some View {
+        reportSectionCard(title: L10n.tr("diarization.detected_voices"), icon: "person.2.wave.2", iconColor: DesignTokens.Colors.accentTeal) {
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+                ForEach(profiles) { profile in
+                    HStack(spacing: DesignTokens.Spacing.sm) {
+                        if let audioFilename {
+                            Button {
+                                controller.playback.playPreviewClip(
+                                    filename: audioFilename,
+                                    from: profile.sampleStartSeconds,
+                                    endAt: profile.sampleEndSeconds
+                                )
+                            } label: {
+                                Image(systemName: "play.circle.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(DesignTokens.Colors.accent)
+                                    .frame(width: DesignTokens.Target.touch, height: DesignTokens.Target.touch)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(L10n.tr("diarization.a11y.play_sample", profile.resolvedLabel))
+                        }
+                        Text(profile.resolvedLabel)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(DesignTokens.Colors.inkPrimary)
+                        Spacer(minLength: 0)
+                        Text(DurationFormatter.compact(profile.speakingSeconds))
+                            .font(.caption.monospacedDigit())
+                            .fontDesign(.monospaced)
+                            .foregroundStyle(DesignTokens.Colors.inkSecondary)
+                    }
+                }
+                Button {
+                    showingPrepareSheet = true
+                } label: {
+                    Label(L10n.tr("diarization.manage_speakers"), systemImage: "pencil")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(DesignTokens.Colors.accentTeal)
+                        .frame(minHeight: DesignTokens.Target.touch)
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 

@@ -160,6 +160,33 @@ struct MeetingSessionManifest: Codable, Equatable, Sendable {
     let candidateLanguageCodes: [String]
     let generateReport: Bool
     let saveAudio: Bool
+    let participants: [String]?
+    let meetingVocabulary: [String]?
+    let reportTemplate: MeetingReportTemplate?
+
+    init(
+        sessionID: UUID,
+        createdAt: Date,
+        title: String,
+        languageCode: String,
+        candidateLanguageCodes: [String],
+        generateReport: Bool,
+        saveAudio: Bool,
+        participants: [String]? = nil,
+        meetingVocabulary: [String]? = nil,
+        reportTemplate: MeetingReportTemplate? = nil
+    ) {
+        self.sessionID = sessionID
+        self.createdAt = createdAt
+        self.title = title
+        self.languageCode = languageCode
+        self.candidateLanguageCodes = candidateLanguageCodes
+        self.generateReport = generateReport
+        self.saveAudio = saveAudio
+        self.participants = participants
+        self.meetingVocabulary = meetingVocabulary
+        self.reportTemplate = reportTemplate
+    }
 }
 
 struct RecoveredMeetingSession: Sendable {
@@ -365,13 +392,30 @@ enum AudioStorage {
     }
 
     /// Encodes one or more disk-backed 16 kHz mono CAF segments into a single compact AAC `.m4a` (~360 KB/min)
-    /// in 2-second blocks (~128 KB RAM). Tolerates a truncated final segment on crash recovery.
+    /// in 2-second blocks (~128 KB RAM). Fails closed on any read error unless `allowTruncatedFinalSegment == true`.
     static func encodeCAFSegmentsToM4A(
         cafURLs: [URL],
         recordID: UUID,
         directory: URL = recordingsDirectory,
-        deleteSourceOnSuccess: Bool = false
+        deleteSourceOnSuccess: Bool = false,
+        allowTruncatedFinalSegment: Bool = false
     ) throws -> String {
+        try encodeCAFSegmentsToM4AWithStatus(
+            cafURLs: cafURLs,
+            recordID: recordID,
+            directory: directory,
+            deleteSourceOnSuccess: deleteSourceOnSuccess,
+            allowTruncatedFinalSegment: allowTruncatedFinalSegment
+        ).filename
+    }
+
+    static func encodeCAFSegmentsToM4AWithStatus(
+        cafURLs: [URL],
+        recordID: UUID,
+        directory: URL = recordingsDirectory,
+        deleteSourceOnSuccess: Bool = false,
+        allowTruncatedFinalSegment: Bool = false
+    ) throws -> (filename: String, hadReadError: Bool) {
         guard !cafURLs.isEmpty else {
             throw NSError(domain: "Vokel", code: 1)
         }
@@ -389,6 +433,7 @@ enum AudioStorage {
         ]
 
         var totalWrittenFrames: Int64 = 0
+        var hadReadError = false
         do {
             let writer = try AVAudioFile(
                 forWriting: tempURL,
@@ -397,23 +442,37 @@ enum AudioStorage {
                 interleaved: false
             )
             let chunkSize: AVAudioFrameCount = 32_000 // 2 s blocks -> constant ~128 KB RAM
-            for url in cafURLs {
-                guard let reader = try? AVAudioFile(forReading: url) else { continue }
+            for (idx, url) in cafURLs.enumerated() {
+                let isLastSegment = (idx == cafURLs.count - 1)
+                let reader: AVAudioFile
+                do {
+                    reader = try AVAudioFile(forReading: url)
+                } catch {
+                    // Fail closed if any segment cannot be opened (never delete originals after a partial encode).
+                    throw error
+                }
                 guard let buffer = AVAudioPCMBuffer(pcmFormat: reader.processingFormat, frameCapacity: chunkSize) else {
-                    continue
+                    throw NSError(domain: "Vokel", code: 4)
                 }
                 while reader.framePosition < reader.length {
                     buffer.frameLength = 0
                     do {
                         try reader.read(into: buffer, frameCount: chunkSize)
                     } catch {
-                        break // Gracefully salvage readable prefix if final CAF was cut short by OS kill
+                        if allowTruncatedFinalSegment && isLastSegment && totalWrittenFrames > 0 {
+                            hadReadError = true
+                            break // Salvage readable prefix ONLY during explicit crash recovery; callers keep originals when hadReadError == true.
+                        }
+                        throw error
                     }
                     if buffer.frameLength == 0 { break }
                     try writer.write(from: buffer)
                     totalWrittenFrames += Int64(buffer.frameLength)
                 }
             }
+        } catch {
+            try? FileManager.default.removeItem(at: tempURL)
+            throw error
         }
 
         guard totalWrittenFrames > 0 else {
@@ -425,12 +484,12 @@ enum AudioStorage {
             try FileManager.default.removeItem(at: destURL)
         }
         try FileManager.default.moveItem(at: tempURL, to: destURL)
-        if deleteSourceOnSuccess {
+        if deleteSourceOnSuccess && !hadReadError {
             for url in cafURLs {
                 try? FileManager.default.removeItem(at: url)
             }
         }
-        return filename
+        return (filename, hadReadError)
     }
 
     /// Probes the total readable audio duration across one or more CAF segments in seconds.
@@ -937,6 +996,8 @@ final class AudioPlaybackController: NSObject, AVAudioPlayerDelegate {
     var onWillStartPlayback: (() -> Void)?
     private var player: AVAudioPlayer?
     private var timer: Timer?
+    private var clipEndLimit: TimeInterval?
+    private var playbackGeneration: UInt64 = 0
 
     func isPlaying(_ filename: String?) -> Bool {
         guard let filename else { return false }
@@ -947,16 +1008,19 @@ final class AudioPlaybackController: NSObject, AVAudioPlayerDelegate {
         guard loadedFilename != filename else { return }
         let url = AudioStorage.fileURL(for: filename)
         guard FileManager.default.fileExists(atPath: url.path) else { return }
+        playbackGeneration &+= 1
+        let gen = playbackGeneration
         loadedFilename = filename
         currentTime = 0
         isPlaying = false
+        clipEndLimit = nil
         player = nil
         sessionQueue.async { [weak self] in
             guard let audioFile = try? AVAudioFile(forReading: url) else { return }
             let sr = audioFile.fileFormat.sampleRate
             let probedDuration = sr > 0 ? Double(audioFile.length) / sr : 0
             Task { @MainActor [weak self] in
-                guard let self, self.loadedFilename == filename, self.player == nil else { return }
+                guard let self, self.playbackGeneration == gen, self.loadedFilename == filename, self.player == nil else { return }
                 self.duration = probedDuration
             }
         }
@@ -967,8 +1031,10 @@ final class AudioPlaybackController: NSObject, AVAudioPlayerDelegate {
             if existing.isPlaying {
                 existing.pause()
                 isPlaying = false
+                clipEndLimit = nil
                 stopTimer()
             } else {
+                clipEndLimit = nil
                 resumeExisting(existing)
             }
             return
@@ -977,9 +1043,20 @@ final class AudioPlaybackController: NSObject, AVAudioPlayerDelegate {
     }
 
     func play(filename: String, from offset: TimeInterval) {
+        playInternal(filename: filename, from: offset, endLimit: nil)
+    }
+
+    /// Plays a bounded preview excerpt (e.g. a 5-second speaker identification sample) and pauses cleanly at `endAt`.
+    func playPreviewClip(filename: String, from offset: TimeInterval, endAt: TimeInterval) {
+        let clampedLimit = max(max(0, offset) + 0.5, endAt)
+        playInternal(filename: filename, from: offset, endLimit: clampedLimit)
+    }
+
+    private func playInternal(filename: String, from offset: TimeInterval, endLimit: TimeInterval?) {
         onWillStartPlayback?()
         let clampedOffset = max(0, offset)
         if loadedFilename == filename, let existing = player {
+            clipEndLimit = endLimit
             existing.currentTime = min(clampedOffset, max(0, existing.duration - 0.1))
             currentTime = existing.currentTime
             if !existing.isPlaying {
@@ -992,7 +1069,10 @@ final class AudioPlaybackController: NSObject, AVAudioPlayerDelegate {
         let url = AudioStorage.fileURL(for: filename)
         guard FileManager.default.fileExists(atPath: url.path) else { return }
 
+        playbackGeneration &+= 1
+        let gen = playbackGeneration
         loadedFilename = filename
+        clipEndLimit = endLimit
         isPlaying = true
         sessionQueue.async { [weak self] in
             do {
@@ -1005,13 +1085,13 @@ final class AudioPlaybackController: NSObject, AVAudioPlayerDelegate {
                     created.currentTime = clampedOffset
                 }
                 Task { @MainActor [weak self] in
-                    guard let self, self.loadedFilename == filename else {
-                        self?.deactivateSessionAsync()
+                    guard let self, self.playbackGeneration == gen, self.loadedFilename == filename else {
                         return
                     }
                     created.delegate = self
                     self.duration = created.duration
                     self.currentTime = created.currentTime
+                    self.clipEndLimit = endLimit
                     if created.play() {
                         self.player = created
                         self.isPlaying = true
@@ -1022,13 +1102,15 @@ final class AudioPlaybackController: NSObject, AVAudioPlayerDelegate {
                 }
             } catch {
                 Task { @MainActor [weak self] in
-                    self?.stop()
+                    guard let self, self.playbackGeneration == gen else { return }
+                    self.stop()
                 }
             }
         }
     }
 
     func seek(to time: TimeInterval) {
+        clipEndLimit = nil
         guard let player else {
             currentTime = min(max(0, time), duration)
             return
@@ -1043,7 +1125,10 @@ final class AudioPlaybackController: NSObject, AVAudioPlayerDelegate {
     }
 
     func stop() {
+        playbackGeneration &+= 1
         stopTimer()
+        clipEndLimit = nil
+        player?.delegate = nil
         player?.stop()
         player = nil
         let wasActive = isPlaying || loadedFilename != nil
@@ -1058,11 +1143,12 @@ final class AudioPlaybackController: NSObject, AVAudioPlayerDelegate {
 
     private func resumeExisting(_ existing: AVAudioPlayer) {
         onWillStartPlayback?()
+        let gen = playbackGeneration
         sessionQueue.async { [weak self] in
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [])
             try? AVAudioSession.sharedInstance().setActive(true)
             Task { @MainActor [weak self] in
-                guard let self, self.player === existing else { return }
+                guard let self, self.playbackGeneration == gen, self.player === existing else { return }
                 if existing.play() {
                     self.isPlaying = true
                     self.startTimer()
@@ -1079,6 +1165,13 @@ final class AudioPlaybackController: NSObject, AVAudioPlayerDelegate {
                 self.currentTime = p.currentTime
                 self.duration = p.duration
                 self.isPlaying = p.isPlaying
+                if let limit = self.clipEndLimit, p.currentTime >= limit {
+                    p.pause()
+                    self.clipEndLimit = nil
+                    self.isPlaying = false
+                    self.stopTimer()
+                    self.deactivateSessionAsync()
+                }
             }
         }
     }
@@ -1096,8 +1189,9 @@ final class AudioPlaybackController: NSObject, AVAudioPlayerDelegate {
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.player === player else { return }
             self.stopTimer()
+            self.clipEndLimit = nil
             self.isPlaying = false
             self.currentTime = 0
             self.deactivateSessionAsync()

@@ -304,8 +304,12 @@ final class KeyboardSessionServer {
         VokelSharedKeychain.purgeExpiredLastTextIfNeeded()
 
         let dictation = DictationController.shared
-        guard !MeetingController.shared.isActive else {
+        guard !MeetingController.shared.isBusyStartingOrActive else {
             lastErrorMessage = L10n.tr("keyboard.error.meeting_active")
+            return false
+        }
+        guard !dictation.isTranscribingImportedAudio && !MeetingController.shared.isRetranscribingAudio else {
+            lastErrorMessage = L10n.tr("diarization.error.asr_busy")
             return false
         }
 
@@ -330,7 +334,10 @@ final class KeyboardSessionServer {
             }
         }
         guard !isDisarming, disarmTask == nil, armGeneration == myArmGen,
-              !MeetingController.shared.isActive, !dictation.phase.isBusy else { return false }
+              !MeetingController.shared.isBusyStartingOrActive,
+              !MeetingController.shared.isRetranscribingAudio,
+              !dictation.isTranscribingImportedAudio,
+              !dictation.phase.isBusy else { return false }
 
         // Preserve host preferences on first arm (when shared prefs have never been saved: updatedAt == 0).
         let storedPrefs = VokelSharedKeychain.loadPreferences()
@@ -1053,8 +1060,13 @@ final class KeyboardSessionServer {
 
     private func handleStartRequest(_ payload: KeyboardStartRequest?) async -> Bool {
         guard isArmed, !isArming, !isDisarming else { return false }
-        guard !MeetingController.shared.isActive else {
+        guard !MeetingController.shared.isBusyStartingOrActive else {
             lastErrorMessage = L10n.tr("keyboard.error.meeting_active")
+            bumpRevision()
+            return false
+        }
+        guard !DictationController.shared.isTranscribingImportedAudio && !MeetingController.shared.isRetranscribingAudio else {
+            lastErrorMessage = L10n.tr("diarization.error.asr_busy")
             bumpRevision()
             return false
         }

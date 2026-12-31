@@ -28,19 +28,22 @@ struct TinyASRResult: Sendable {
     let detectedConfidence: Float?
     let processingSeconds: Double
     let segments: [MeetingSegment]
+    let timedWords: [TimedASRWord]
 
     init(
         text: String,
         resolvedLanguage: String,
         detectedConfidence: Float?,
         processingSeconds: Double,
-        segments: [MeetingSegment] = []
+        segments: [MeetingSegment] = [],
+        timedWords: [TimedASRWord] = []
     ) {
         self.text = text
         self.resolvedLanguage = resolvedLanguage
         self.detectedConfidence = detectedConfidence
         self.processingSeconds = processingSeconds
         self.segments = segments
+        self.timedWords = timedWords
     }
 }
 
@@ -81,6 +84,13 @@ struct LiveTranscriptUpdate: Sendable, Equatable {
     }
 }
 
+struct TimedASRWord: Sendable, Equatable {
+    let text: String
+    let start: Double?
+    let end: Double?
+    let join: Bool
+}
+
 struct SessionEventMetrics: Sendable {
     let didRefineCommit: Bool
     let didReplaceCommitted: Bool
@@ -88,6 +98,8 @@ struct SessionEventMetrics: Sendable {
     let commitStartTime: Double?
     let latestCommittedEndTime: Double?
     let committedDeltaPieces: [String]
+    let committedDeltaWords: [TimedASRWord]
+    let replacementWords: [TimedASRWord]
 }
 
 enum TinyASRFormatter {
@@ -127,6 +139,205 @@ enum TinyASRFormatter {
         applySessionEventsTimed(json, committed: &committed, open: &open, tail: &tail).didRefineCommit
     }
 
+    static func parseWordObjects(_ arr: [[String: Any]]) -> [TimedASRWord] {
+        arr.compactMap { obj -> TimedASRWord? in
+            guard let token = obj["text"] as? String, !token.isEmpty else { return nil }
+            let join = (obj["join"] as? Bool) ?? false
+            let start = extractDouble(obj["start"])
+            let end = extractDouble(obj["end"])
+            return TimedASRWord(text: token, start: start, end: end, join: join)
+        }
+    }
+
+    /// Reconstructs granular clickable timed `MeetingSegment`s from word-level TinyASR output
+    /// (preserving sentence/paragraph breaks, acoustic pauses, and bounding segment length to ~15–25 s
+    /// so `replace` paragraph refinement never collapses a multi-hour meeting into a single segment at `00:00`).
+    /// Interpolates missing word timestamps monotonically between valid anchors and supports synthetic pause-silence checkpoints.
+    static func buildTimedSegments(
+        from words: [TimedASRWord],
+        languageCode: String,
+        audioOffset: Double = 0,
+        leadSilenceSeconds: Double = 0,
+        syntheticSilenceCheckpoints: [(decoderTime: Double, cumulativeSilence: Double)] = [],
+        maxSegmentDurationSeconds: Double = 25.0,
+        maxSegmentCharacters: Int = 420,
+        fallbackSpan: (start: Double, end: Double)? = nil
+    ) -> [MeetingSegment] {
+        guard !words.isEmpty else { return [] }
+
+        func mapDecoderTime(_ raw: Double?) -> Double? {
+            guard let raw, raw.isFinite else { return nil }
+            var subtract = leadSilenceSeconds
+            for cp in syntheticSilenceCheckpoints where raw >= cp.decoderTime {
+                subtract = cp.cumulativeSilence
+            }
+            return max(0, audioOffset + max(0, raw - subtract))
+        }
+
+        // Pre-pass: resolve valid timestamps and linearly interpolate missing gaps between anchors so segments stay monotonic.
+        var resolvedStarts: [Double?] = words.map { mapDecoderTime($0.start) }
+        var resolvedEnds: [Double?] = words.map { mapDecoderTime($0.end) }
+        let anchorIndices = resolvedStarts.indices.filter { resolvedStarts[$0] != nil }
+        if !anchorIndices.isEmpty {
+            // Backfill leading missing timestamps from first anchor
+            if let firstAnchor = anchorIndices.first, let firstTime = resolvedStarts[firstAnchor], firstAnchor > 0 {
+                let startFloor = fallbackSpan.map { min($0.start, firstTime) } ?? firstTime
+                for i in 0..<firstAnchor {
+                    let frac = Double(i) / Double(firstAnchor)
+                    resolvedStarts[i] = startFloor + (firstTime - startFloor) * frac
+                }
+            }
+            // Interpolate interior gaps between consecutive anchors
+            if anchorIndices.count >= 2 {
+                for aPos in 0..<(anchorIndices.count - 1) {
+                    let left = anchorIndices[aPos]
+                    let right = anchorIndices[aPos + 1]
+                    guard right - left > 1,
+                          let tL = resolvedStarts[left],
+                          let tR = resolvedStarts[right] else { continue }
+                    let safeRight = max(tL, tR)
+                    let span = Double(right - left)
+                    for i in (left + 1)..<right {
+                        let frac = Double(i - left) / span
+                        resolvedStarts[i] = tL + (safeRight - tL) * frac
+                    }
+                }
+            }
+            // Forward-fill trailing missing timestamps from last anchor
+            if let lastAnchor = anchorIndices.last, let lastTime = resolvedStarts[lastAnchor], lastAnchor < words.count - 1 {
+                let endCeil = max(lastTime, resolvedEnds[lastAnchor] ?? fallbackSpan?.end ?? lastTime)
+                let rem = Double(words.count - lastAnchor)
+                for i in (lastAnchor + 1)..<words.count {
+                    let frac = Double(i - lastAnchor) / rem
+                    resolvedStarts[i] = lastTime + (endCeil - lastTime) * frac
+                }
+            }
+            // Guarantee monotonicity across resolved start/end arrays
+            var runningMax: Double = 0
+            for i in words.indices {
+                if let s = resolvedStarts[i] {
+                    let monoS = max(runningMax, s)
+                    resolvedStarts[i] = monoS
+                    runningMax = monoS
+                    if let e = resolvedEnds[i] {
+                        let monoE = max(monoS, e)
+                        resolvedEnds[i] = monoE
+                        runningMax = max(runningMax, monoE)
+                    } else {
+                        resolvedEnds[i] = monoS
+                    }
+                }
+            }
+        }
+
+        let sentenceEnds = CharacterSet(charactersIn: ".?!。？！")
+        var segments: [MeetingSegment] = []
+        var bufPieces: [String] = []
+        var bufStart: Double?
+        var bufEnd: Double?
+        var bufWordStartIndex = 0
+        var lastEmittedTimestamp: Double = 0
+
+        func flush(nextWordIndex: Int) {
+            let text = format(pieces: bufPieces, languageCode: languageCode)
+            guard !text.isEmpty else {
+                bufPieces.removeAll(keepingCapacity: true)
+                bufStart = nil
+                bufEnd = nil
+                bufWordStartIndex = nextWordIndex
+                return
+            }
+            let ts: Double
+            let endTS: Double?
+            if let s = bufStart {
+                ts = max(lastEmittedTimestamp, s)
+                endTS = bufEnd.map { max(ts, $0) }
+            } else if let span = fallbackSpan, words.count > 0 {
+                let startFrac = Double(bufWordStartIndex) / Double(words.count)
+                let endFrac = Double(nextWordIndex) / Double(words.count)
+                let duration = max(0, span.end - span.start)
+                ts = max(lastEmittedTimestamp, span.start + duration * startFrac)
+                endTS = max(ts, span.start + duration * endFrac)
+            } else {
+                ts = max(lastEmittedTimestamp, max(0, audioOffset))
+                endTS = nil
+            }
+            lastEmittedTimestamp = ts
+            segments.append(MeetingSegment(
+                timestamp: ts,
+                endTimestamp: endTS,
+                text: text,
+                languageCode: languageCode,
+                kind: .speech
+            ))
+            bufPieces.removeAll(keepingCapacity: true)
+            bufStart = nil
+            bufEnd = nil
+            bufWordStartIndex = nextWordIndex
+        }
+
+        var currentCharEstimate = 0
+        for (idx, word) in words.enumerated() {
+            let wordStart = resolvedStarts[idx]
+            let wordEnd = resolvedEnds[idx] ?? wordStart
+            let hasParagraphBreak = word.text.contains("\n")
+            if hasParagraphBreak {
+                let parts = word.text.components(separatedBy: .newlines)
+                if let first = parts.first, !first.isEmpty {
+                    if word.join, !bufPieces.isEmpty {
+                        bufPieces[bufPieces.count - 1] += first
+                    } else {
+                        bufPieces.append(first)
+                    }
+                    if bufStart == nil { bufStart = wordStart }
+                    if let e = wordEnd { bufEnd = e }
+                }
+                flush(nextWordIndex: idx + 1)
+                currentCharEstimate = 0
+                let tail = parts.dropFirst().joined(separator: " ").trimmingCharacters(in: .whitespaces)
+                if !tail.isEmpty {
+                    bufPieces.append(tail)
+                    bufStart = wordStart
+                    bufEnd = wordEnd
+                    currentCharEstimate = tail.count
+                }
+                continue
+            }
+
+            // Split unconditionally on clear acoustic pauses (>= 1.8 s gap) regardless of short reply length.
+            if let prevEnd = bufEnd, let ws = wordStart, !bufPieces.isEmpty, (ws - prevEnd) >= 1.8 {
+                flush(nextWordIndex: idx)
+                currentCharEstimate = 0
+            }
+
+            if word.join, !bufPieces.isEmpty {
+                bufPieces[bufPieces.count - 1] += word.text
+            } else {
+                bufPieces.append(word.text)
+            }
+            if bufStart == nil { bufStart = wordStart }
+            if let wordEnd { bufEnd = wordEnd }
+            currentCharEstimate += word.text.count + 1
+
+            let segDuration: Double = {
+                guard let s = bufStart, let e = bufEnd else { return 0 }
+                return max(0, e - s)
+            }()
+            let endsSentence = word.text.unicodeScalars.last.map { sentenceEnds.contains($0) } ?? false
+
+            let shouldSplitAtSentence = endsSentence && (segDuration >= 12.0 || currentCharEstimate >= 220)
+            let hitHardCap = (segDuration >= maxSegmentDurationSeconds) || currentCharEstimate >= maxSegmentCharacters
+
+            if shouldSplitAtSentence || hitHardCap {
+                flush(nextWordIndex: idx + 1)
+                currentCharEstimate = 0
+            }
+        }
+
+        flush(nextWordIndex: words.count)
+        return segments
+    }
+
     /// Parses TinyASR streaming events including native word `start`/`end` timestamps and `eou` turn boundaries.
     static func applySessionEventsTimed(
         _ json: String,
@@ -143,7 +354,9 @@ enum TinyASRFormatter {
                 sawEndOfUtterance: false,
                 commitStartTime: nil,
                 latestCommittedEndTime: nil,
-                committedDeltaPieces: []
+                committedDeltaPieces: [],
+                committedDeltaWords: [],
+                replacementWords: []
             )
         }
         var didRefine = false
@@ -152,6 +365,8 @@ enum TinyASRFormatter {
         var firstCommitStart: Double?
         var latestEnd: Double?
         var deltaPieces: [String] = []
+        var deltaWords: [TimedASRWord] = []
+        var replaceWords: [TimedASRWord] = []
 
         for event in events {
             guard let type = event["type"] as? String else { continue }
@@ -168,6 +383,7 @@ enum TinyASRFormatter {
                     }
                     appendWordObjects(filtered, into: &committed)
                     appendWordObjects(filtered, into: &deltaPieces)
+                    deltaWords.append(contentsOf: parseWordObjects(filtered))
                     didRefine = true
                 }
             case "replace":
@@ -185,6 +401,8 @@ enum TinyASRFormatter {
                     open.removeAll(keepingCapacity: true)
                     tail.removeAll(keepingCapacity: true)
                     deltaPieces = replaced
+                    deltaWords.removeAll(keepingCapacity: true)
+                    replaceWords = parseWordObjects(filtered)
                     didRefine = true
                     didReplace = true
                 }
@@ -214,7 +432,9 @@ enum TinyASRFormatter {
             sawEndOfUtterance: sawEOU,
             commitStartTime: firstCommitStart,
             latestCommittedEndTime: latestEnd,
-            committedDeltaPieces: deltaPieces
+            committedDeltaPieces: deltaPieces,
+            committedDeltaWords: deltaWords,
+            replacementWords: replaceWords
         )
     }
 
@@ -259,6 +479,8 @@ actor TinyASREngine {
     private var sessionAudioOffsetSeconds: Double = 0
     private var totalAudioSamplesReceived: Int64 = 0
     private var currentSessionSamplesPushed: Int64 = 0
+    private var currentSessionSyntheticSilenceSeconds: Double = 0
+    private var syntheticSilenceCheckpoints: [(decoderTime: Double, cumulativeSilence: Double)] = []
 
     // Initial Auto-LID staging (waits for actual speech before locking language)
     private var awaitingAutoLID = false
@@ -408,6 +630,8 @@ actor TinyASREngine {
         sessionAudioOffsetSeconds = 0
         totalAudioSamplesReceived = 0
         currentSessionSamplesPushed = 0
+        currentSessionSyntheticSilenceSeconds = 0
+        syntheticSilenceCheckpoints.removeAll(keepingCapacity: false)
         awaitingAutoLID = false
         pendingAutoBuffer.removeAll(keepingCapacity: false)
         pendingAutoSpeechSamples = 0
@@ -460,6 +684,8 @@ actor TinyASREngine {
         lastEmittedCommittedSnapshot = ""
         sessionAudioOffsetSeconds = max(0, audioStartOffsetSeconds)
         currentSessionSamplesPushed = 0
+        currentSessionSyntheticSilenceSeconds = leadSilenceSeconds
+        syntheticSilenceCheckpoints = [(decoderTime: 0, cumulativeSilence: leadSilenceSeconds)]
 
         if let previousSession {
             tinyasr_session_free(previousSession)
@@ -523,6 +749,7 @@ actor TinyASREngine {
         }
 
         let pauseSilence = [Float](repeating: 0, count: 11_200) // 0.7 s flush silence
+        let decoderTimeBeforePause = currentSessionSyntheticSilenceSeconds + (Double(currentSessionSamplesPushed) / 16_000.0)
         var didRefine = false
         pauseSilence.withUnsafeBufferPointer { buf in
             if let raw = tinyasr_session_push(session, buf.baseAddress, buf.count) {
@@ -538,6 +765,11 @@ actor TinyASREngine {
                 }
             }
         }
+        currentSessionSyntheticSilenceSeconds += Double(pauseSilence.count) / 16_000.0
+        syntheticSilenceCheckpoints.append((
+            decoderTime: decoderTimeBeforePause + Double(pauseSilence.count) / 16_000.0,
+            cumulativeSilence: currentSessionSyntheticSilenceSeconds
+        ))
         activeTurnSamples.removeAll(keepingCapacity: true)
         turnHadSpeech = false
         samplesSinceLastLIDProbe = 0
@@ -646,14 +878,14 @@ actor TinyASREngine {
             if trailingSilenceSamples >= 6_400 || (sawRecentEOU && trailingSilenceSamples >= 3_200) {
                 activeTurnSamples.removeAll(keepingCapacity: true)
                 activeTurnStartGlobalSeconds = chunkStartGlobalSeconds
-                activeTurnStartInSessionSeconds = leadSilenceSeconds + (Double(currentSessionSamplesPushed) / 16_000.0)
+                activeTurnStartInSessionSeconds = currentSessionSyntheticSilenceSeconds + (Double(currentSessionSamplesPushed) / 16_000.0)
                 samplesSinceLastLIDProbe = 0
                 sawRecentEOU = false
                 pendingSwitchCandidateCode = nil
                 pendingSwitchAgreementCount = 0
             } else if activeTurnSamples.isEmpty {
                 activeTurnStartGlobalSeconds = chunkStartGlobalSeconds
-                activeTurnStartInSessionSeconds = leadSilenceSeconds + (Double(currentSessionSamplesPushed) / 16_000.0)
+                activeTurnStartInSessionSeconds = currentSessionSyntheticSilenceSeconds + (Double(currentSessionSamplesPushed) / 16_000.0)
             }
             trailingSilenceSamples = 0
             turnHadSpeech = true
@@ -831,23 +1063,70 @@ actor TinyASREngine {
 
     private func recordCanonicalCommit(metrics: SessionEventMetrics, lang: String) {
         if metrics.didReplaceCommitted {
-            let replacedText = TinyASRFormatter.format(pieces: liveCommitted, languageCode: lang)
-            guard !replacedText.isEmpty else { return }
-            let startTS = currentSessionSegments.first?.timestamp
+            let priorStart = currentSessionSegments.first?.timestamp
                 ?? resolvedAudioTimestamp(wordStart: metrics.commitStartTime)
-            currentSessionSegments = [MeetingSegment(timestamp: startTS, text: replacedText, languageCode: lang)]
+            let priorEnd = max(
+                priorStart,
+                currentSessionSegments.last?.endTimestamp
+                    ?? currentSessionSegments.last?.timestamp
+                    ?? resolvedAudioTimestamp(wordStart: metrics.latestCommittedEndTime)
+            )
+            // Preserve any `commit` words that arrived AFTER `replace` within the same JSON event batch.
+            let combinedWords = metrics.replacementWords + metrics.committedDeltaWords
+            let rebuilt = TinyASRFormatter.buildTimedSegments(
+                from: combinedWords,
+                languageCode: lang,
+                audioOffset: sessionAudioOffsetSeconds,
+                leadSilenceSeconds: leadSilenceSeconds,
+                syntheticSilenceCheckpoints: syntheticSilenceCheckpoints,
+                fallbackSpan: (start: priorStart, end: priorEnd)
+            )
+            if !rebuilt.isEmpty {
+                currentSessionSegments = rebuilt
+            } else {
+                let replacedText = TinyASRFormatter.format(pieces: liveCommitted, languageCode: lang)
+                guard !replacedText.isEmpty else { return }
+                currentSessionSegments = [
+                    MeetingSegment(
+                        timestamp: priorStart,
+                        endTimestamp: priorEnd,
+                        text: replacedText,
+                        languageCode: lang,
+                        kind: .speech
+                    )
+                ]
+            }
             return
+        }
+
+        if !metrics.committedDeltaWords.isEmpty {
+            let built = TinyASRFormatter.buildTimedSegments(
+                from: metrics.committedDeltaWords,
+                languageCode: lang,
+                audioOffset: sessionAudioOffsetSeconds,
+                leadSilenceSeconds: leadSilenceSeconds,
+                syntheticSilenceCheckpoints: syntheticSilenceCheckpoints
+            )
+            if !built.isEmpty {
+                currentSessionSegments.append(contentsOf: built)
+                return
+            }
         }
 
         let deltaText = TinyASRFormatter.format(pieces: metrics.committedDeltaPieces, languageCode: lang)
         guard !deltaText.isEmpty else { return }
         let ts = resolvedAudioTimestamp(wordStart: metrics.commitStartTime)
-        currentSessionSegments.append(MeetingSegment(timestamp: ts, text: deltaText, languageCode: lang))
+        let endTS = metrics.latestCommittedEndTime.map { resolvedAudioTimestamp(wordStart: $0) }
+        currentSessionSegments.append(MeetingSegment(timestamp: ts, endTimestamp: endTS, text: deltaText, languageCode: lang, kind: .speech))
     }
 
     private func resolvedAudioTimestamp(wordStart: Double?) -> Double {
         if let wordStart {
-            return max(0, sessionAudioOffsetSeconds + max(0, wordStart - leadSilenceSeconds))
+            var subtract = leadSilenceSeconds
+            for cp in syntheticSilenceCheckpoints where wordStart >= cp.decoderTime {
+                subtract = cp.cumulativeSilence
+            }
+            return max(0, sessionAudioOffsetSeconds + max(0, wordStart - subtract))
         }
         let pushedSec = Double(currentSessionSamplesPushed) / 16_000.0
         return max(0, sessionAudioOffsetSeconds + max(0, pushedSec - 1.0))
@@ -1003,17 +1282,20 @@ actor TinyASREngine {
 
     /// Transcribes any `AVAudioFile`-readable audio file (`.m4a`, `.wav`, `.mp3`, `.caf`, `.aiff`) at
     /// arbitrary sample rate and channel count using bounded-RAM streaming resampling to 16 kHz mono.
-    /// Honors cooperative `Task` cancellation between chunks and yields periodically so live actor traffic is never starved.
+    /// Produces granular timed segments (`timestamp` + `endTimestamp`), supports progress reporting,
+    /// honors cooperative `Task` cancellation between chunks, and applies custom vocabulary biasing.
     func transcribeAudioFile(
         at url: URL,
         language: DictationLanguage,
         candidateCodes: [String] = ["fr", "en"],
         autoFallbackCode: String = "fr",
         contextText: String? = nil,
-        vocabulary: [String] = []
+        vocabulary: [String] = [],
+        onProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> TinyASRResult {
         try Task.checkCancellation()
         let started = CFAbsoluteTimeGetCurrent()
+        let totalDuration = AudioStorage.probeAudioDuration(at: url) ?? 0
 
         let resolvedCode: String
         let confidence: Float?
@@ -1052,8 +1334,9 @@ actor TinyASREngine {
             tinyasr_file_set_context(fileDecoder, vocabArg, ctxArg, nil, 0)
         }
 
-        var segments: [MeetingSegment] = []
         var allPieces: [String] = []
+        var allTimedWords: [TimedASRWord] = []
+        let leadOffset: Double = 0.3
 
         func drainChunks() {
             while let rawJSON = tinyasr_file_next(fileDecoder) {
@@ -1063,14 +1346,8 @@ actor TinyASREngine {
                       !arr.isEmpty else {
                     continue
                 }
-                var chunkPieces: [String] = []
-                TinyASRFormatter.appendWordObjects(arr, into: &chunkPieces)
                 TinyASRFormatter.appendWordObjects(arr, into: &allPieces)
-                let chunkText = TinyASRFormatter.format(pieces: chunkPieces, languageCode: resolvedCode)
-                if !chunkText.isEmpty {
-                    let startSec = max(0, ((arr.first?["start"] as? NSNumber)?.doubleValue ?? 0) - 0.3)
-                    segments.append(MeetingSegment(timestamp: startSec, text: chunkText, languageCode: resolvedCode))
-                }
+                allTimedWords.append(contentsOf: TinyASRFormatter.parseWordObjects(arr))
             }
         }
 
@@ -1080,12 +1357,18 @@ actor TinyASREngine {
         }
 
         var pushedAny = false
+        var pushedSamples: Int64 = 0
         try AudioStorage.stream16kMonoChunks(from: url, chunkFrames: 80_000) { chunk in
             try Task.checkCancellation()
             guard !chunk.isEmpty, let base = chunk.baseAddress else { return }
             pushedAny = true
+            pushedSamples += Int64(chunk.count)
             tinyasr_file_push(fileDecoder, base, chunk.count)
             drainChunks()
+            if let onProgress, totalDuration > 0 {
+                let frac = min(0.95, (Double(pushedSamples) / 16_000.0) / totalDuration)
+                onProgress(frac)
+            }
         }
 
         try Task.checkCancellation()
@@ -1098,13 +1381,25 @@ actor TinyASREngine {
         tinyasr_file_finish(fileDecoder)
         drainChunks()
 
-        let joined = TinyASRFormatter.format(pieces: allPieces, languageCode: resolvedCode)
+        // Build timed segments across the entire word stream so `join: true` tokens straddling decoder chunks never split mid-word.
+        let segments = TinyASRFormatter.buildTimedSegments(
+            from: allTimedWords,
+            languageCode: resolvedCode,
+            audioOffset: 0,
+            leadSilenceSeconds: leadOffset
+        )
+        onProgress?(1.0)
+
+        let joined = segments.isEmpty
+            ? TinyASRFormatter.format(pieces: allPieces, languageCode: resolvedCode)
+            : segments.map(\.text).joined(separator: "\n\n")
         return TinyASRResult(
             text: joined,
             resolvedLanguage: resolvedCode,
             detectedConfidence: confidence,
             processingSeconds: CFAbsoluteTimeGetCurrent() - started,
-            segments: segments
+            segments: segments,
+            timedWords: allTimedWords
         )
     }
 
@@ -1151,8 +1446,8 @@ actor TinyASREngine {
             tinyasr_file_set_context(fileDecoder, vocabArg, ctxArg, nil, 0)
         }
 
-        var segments: [MeetingSegment] = []
         var allPieces: [String] = []
+        var allTimedWords: [TimedASRWord] = []
 
         func drainChunks() {
             while let rawJSON = tinyasr_file_next(fileDecoder) {
@@ -1162,14 +1457,8 @@ actor TinyASREngine {
                       !arr.isEmpty else {
                     continue
                 }
-                var chunkPieces: [String] = []
-                TinyASRFormatter.appendWordObjects(arr, into: &chunkPieces)
                 TinyASRFormatter.appendWordObjects(arr, into: &allPieces)
-                let chunkText = TinyASRFormatter.format(pieces: chunkPieces, languageCode: resolvedCode)
-                if !chunkText.isEmpty {
-                    let startSec = max(0, ((arr.first?["start"] as? NSNumber)?.doubleValue ?? 0) - 0.3)
-                    segments.append(MeetingSegment(timestamp: startSec, text: chunkText, languageCode: resolvedCode))
-                }
+                allTimedWords.append(contentsOf: TinyASRFormatter.parseWordObjects(arr))
             }
         }
 
@@ -1208,13 +1497,22 @@ actor TinyASREngine {
         tinyasr_file_finish(fileDecoder)
         drainChunks()
 
-        let joined = TinyASRFormatter.format(pieces: allPieces, languageCode: resolvedCode)
+        let segments = TinyASRFormatter.buildTimedSegments(
+            from: allTimedWords,
+            languageCode: resolvedCode,
+            audioOffset: 0,
+            leadSilenceSeconds: 0.3
+        )
+        let joined = segments.isEmpty
+            ? TinyASRFormatter.format(pieces: allPieces, languageCode: resolvedCode)
+            : segments.map(\.text).joined(separator: "\n\n")
         return TinyASRResult(
             text: joined,
             resolvedLanguage: resolvedCode,
             detectedConfidence: confidence,
             processingSeconds: CFAbsoluteTimeGetCurrent() - started,
-            segments: segments
+            segments: segments,
+            timedWords: allTimedWords
         )
     }
 

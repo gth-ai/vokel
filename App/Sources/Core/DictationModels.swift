@@ -197,17 +197,106 @@ struct MeetingMarker: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+enum MeetingSegmentKind: String, Codable, Equatable, Sendable {
+    case speech
+    case interruption
+    case system
+}
+
+enum MeetingReportTemplate: String, CaseIterable, Identifiable, Codable, Equatable, Sendable {
+    case auto
+    case standard
+    case roundtable
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .auto: return L10n.tr("meeting.template.auto")
+        case .standard: return L10n.tr("meeting.template.standard")
+        case .roundtable: return L10n.tr("meeting.template.roundtable")
+        }
+    }
+}
+
+struct MeetingSpeakerProfile: Codable, Identifiable, Equatable, Sendable {
+    let id: String
+    var displayName: String?
+    var speakingSeconds: Double
+    var sampleStartSeconds: Double
+    var sampleEndSeconds: Double
+    var turnCount: Int
+
+    var resolvedLabel: String {
+        if let name = displayName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
+        let number = id.trimmingCharacters(in: CharacterSet.decimalDigits.inverted)
+        if let n = Int(number), n > 0 {
+            return L10n.tr("diarization.speaker_default", n)
+        }
+        return id
+    }
+}
+
 struct MeetingSegment: Codable, Identifiable, Equatable, Sendable {
     let id: UUID
     let timestamp: TimeInterval
+    var endTimestamp: TimeInterval?
     var text: String
     var languageCode: String?
+    var kind: MeetingSegmentKind?
+    var speakerID: String?
+    var speakerName: String?
 
-    init(id: UUID = UUID(), timestamp: TimeInterval, text: String, languageCode: String? = nil) {
+    init(
+        id: UUID = UUID(),
+        timestamp: TimeInterval,
+        endTimestamp: TimeInterval? = nil,
+        text: String,
+        languageCode: String? = nil,
+        kind: MeetingSegmentKind? = nil,
+        speakerID: String? = nil,
+        speakerName: String? = nil
+    ) {
         self.id = id
         self.timestamp = timestamp
+        self.endTimestamp = endTimestamp
         self.text = text
         self.languageCode = languageCode
+        self.kind = kind
+        self.speakerID = speakerID
+        self.speakerName = speakerName
+    }
+
+    var effectiveKind: MeetingSegmentKind {
+        if let kind { return kind }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
+            let lower = trimmed.lowercased()
+            if lower.contains("interrupt") || lower.contains("interromp")
+                || lower.contains("unterbrochen") || lower.contains("interrumpid")
+                || lower.contains("interrott") {
+                return .interruption
+            }
+        }
+        return .speech
+    }
+
+    var isSpeech: Bool { effectiveKind == .speech }
+
+    var displaySpeakerLabel: String? {
+        if let name = speakerName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
+        if let speakerID, !speakerID.isEmpty {
+            let number = speakerID.trimmingCharacters(in: CharacterSet.decimalDigits.inverted)
+            if let n = Int(number), n > 0 {
+                return L10n.tr("diarization.speaker_default", n)
+            }
+            return speakerID
+        }
+        return nil
     }
 }
 
@@ -217,20 +306,64 @@ struct MeetingAction: Codable, Identifiable, Equatable, Sendable {
     var owner: String?
     var dueDate: String?
     var isCompleted: Bool
+    var evidenceQuote: String?
+    var timestamp: TimeInterval?
 
     init(
         id: UUID = UUID(),
         task: String,
         owner: String? = nil,
         dueDate: String? = nil,
-        isCompleted: Bool = false
+        isCompleted: Bool = false,
+        evidenceQuote: String? = nil,
+        timestamp: TimeInterval? = nil
     ) {
         self.id = id
         self.task = task
         self.owner = owner
         self.dueDate = dueDate
         self.isCompleted = isCompleted
+        self.evidenceQuote = evidenceQuote
+        self.timestamp = timestamp
     }
+}
+
+struct ParticipantSummary: Codable, Identifiable, Equatable, Sendable {
+    let id: UUID
+    var name: String
+    var isConfirmed: Bool
+    var summary: String
+    var achievements: [String]
+    var objectives: [String]
+    var commitments: [String]
+
+    init(
+        id: UUID = UUID(),
+        name: String,
+        isConfirmed: Bool = true,
+        summary: String,
+        achievements: [String] = [],
+        objectives: [String] = [],
+        commitments: [String] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.isConfirmed = isConfirmed
+        self.summary = summary
+        self.achievements = achievements
+        self.objectives = objectives
+        self.commitments = commitments
+    }
+}
+
+struct MeetingReportDiagnostics: Codable, Equatable, Sendable {
+    let extractedBlocks: Int
+    let skippedBlocks: Int
+    let extractedFacts: Int
+    let retainedFacts: Int
+    let detectedSpeakers: Int
+    let usedDiarization: Bool
+    let deterministicFallbacks: Int
 }
 
 struct MeetingReport: Codable, Equatable, Sendable {
@@ -239,19 +372,31 @@ struct MeetingReport: Codable, Equatable, Sendable {
     var decisions: [String]
     var actions: [MeetingAction]
     let generatedAt: Date
+    var participantsSummary: [ParticipantSummary]?
+    var recommendations: [String]?
+    var templateUsed: MeetingReportTemplate?
+    var diagnostics: MeetingReportDiagnostics?
 
     init(
         executiveSummary: String,
         keyPoints: [String],
         decisions: [String],
         actions: [MeetingAction],
-        generatedAt: Date = Date()
+        generatedAt: Date = Date(),
+        participantsSummary: [ParticipantSummary]? = nil,
+        recommendations: [String]? = nil,
+        templateUsed: MeetingReportTemplate? = nil,
+        diagnostics: MeetingReportDiagnostics? = nil
     ) {
         self.executiveSummary = executiveSummary
         self.keyPoints = keyPoints
         self.decisions = decisions
         self.actions = actions
         self.generatedAt = generatedAt
+        self.participantsSummary = participantsSummary
+        self.recommendations = recommendations
+        self.templateUsed = templateUsed
+        self.diagnostics = diagnostics
     }
 }
 
@@ -277,10 +422,10 @@ struct DictationRecord: Codable, Identifiable, Equatable {
     var kind: RecordingKind
     var title: String?
     var text: String
-    let languageCode: String
-    let engineUsed: String
+    var languageCode: String
+    var engineUsed: String
     var audioDurationSeconds: Double
-    let processingSeconds: Double
+    var processingSeconds: Double
     var translatedText: String?
     var targetLanguageCode: String?
     var audioFilename: String?
@@ -290,6 +435,25 @@ struct DictationRecord: Codable, Identifiable, Equatable {
     var reportStatus: MeetingReportStatus?
     var reportError: String?
     var reportCoverage: MeetingReportCoverage?
+    var participants: [String]?
+    var meetingVocabulary: [String]?
+    var speakerProfiles: [MeetingSpeakerProfile]?
+    var reportTemplate: MeetingReportTemplate?
+    var previousTranscriptText: String?
+    var previousSegments: [MeetingSegment]?
+    var previousLanguageCode: String?
+    var previousSpeakerProfiles: [MeetingSpeakerProfile]?
+    var sourceRevision: Int?
+
+    var effectiveSourceRevision: Int { sourceRevision ?? 0 }
+
+    /// Protected from rolling 200-dictation eviction (meetings or dictations enriched with report/speakers/participants).
+    var isProtectedFromRollingEviction: Bool {
+        kind == .meeting
+            || meetingReport != nil
+            || !(participants?.isEmpty ?? true)
+            || !(speakerProfiles?.isEmpty ?? true)
+    }
 
     init(
         id: UUID = UUID(),
@@ -309,7 +473,16 @@ struct DictationRecord: Codable, Identifiable, Equatable {
         meetingReport: MeetingReport? = nil,
         reportStatus: MeetingReportStatus? = nil,
         reportError: String? = nil,
-        reportCoverage: MeetingReportCoverage? = nil
+        reportCoverage: MeetingReportCoverage? = nil,
+        participants: [String]? = nil,
+        meetingVocabulary: [String]? = nil,
+        speakerProfiles: [MeetingSpeakerProfile]? = nil,
+        reportTemplate: MeetingReportTemplate? = nil,
+        previousTranscriptText: String? = nil,
+        previousSegments: [MeetingSegment]? = nil,
+        previousLanguageCode: String? = nil,
+        previousSpeakerProfiles: [MeetingSpeakerProfile]? = nil,
+        sourceRevision: Int? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -329,6 +502,15 @@ struct DictationRecord: Codable, Identifiable, Equatable {
         self.reportStatus = reportStatus
         self.reportError = reportError
         self.reportCoverage = reportCoverage
+        self.participants = participants
+        self.meetingVocabulary = meetingVocabulary
+        self.speakerProfiles = speakerProfiles
+        self.reportTemplate = reportTemplate
+        self.previousTranscriptText = previousTranscriptText
+        self.previousSegments = previousSegments
+        self.previousLanguageCode = previousLanguageCode
+        self.previousSpeakerProfiles = previousSpeakerProfiles
+        self.sourceRevision = sourceRevision
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -336,6 +518,8 @@ struct DictationRecord: Codable, Identifiable, Equatable {
         case audioDurationSeconds, processingSeconds
         case translatedText, targetLanguageCode, audioFilename
         case markers, segments, meetingReport, reportStatus, reportError, reportCoverage
+        case participants, meetingVocabulary, speakerProfiles, reportTemplate
+        case previousTranscriptText, previousSegments, previousLanguageCode, previousSpeakerProfiles, sourceRevision
     }
 
     init(from decoder: Decoder) throws {
@@ -358,6 +542,15 @@ struct DictationRecord: Codable, Identifiable, Equatable {
         self.reportStatus = try c.decodeIfPresent(MeetingReportStatus.self, forKey: .reportStatus)
         self.reportError = try c.decodeIfPresent(String.self, forKey: .reportError)
         self.reportCoverage = try c.decodeIfPresent(MeetingReportCoverage.self, forKey: .reportCoverage)
+        self.participants = try c.decodeIfPresent([String].self, forKey: .participants)
+        self.meetingVocabulary = try c.decodeIfPresent([String].self, forKey: .meetingVocabulary)
+        self.speakerProfiles = try c.decodeIfPresent([MeetingSpeakerProfile].self, forKey: .speakerProfiles)
+        self.reportTemplate = try c.decodeIfPresent(MeetingReportTemplate.self, forKey: .reportTemplate)
+        self.previousTranscriptText = try c.decodeIfPresent(String.self, forKey: .previousTranscriptText)
+        self.previousSegments = try c.decodeIfPresent([MeetingSegment].self, forKey: .previousSegments)
+        self.previousLanguageCode = try c.decodeIfPresent(String.self, forKey: .previousLanguageCode)
+        self.previousSpeakerProfiles = try c.decodeIfPresent([MeetingSpeakerProfile].self, forKey: .previousSpeakerProfiles)
+        self.sourceRevision = try c.decodeIfPresent(Int.self, forKey: .sourceRevision)
     }
 
     var displayTitle: String {
@@ -529,7 +722,7 @@ final class HistoryStore {
         var kept: [DictationRecord] = []
         var evictedAudioFilenames: [String] = []
         for item in candidate {
-            if item.kind == .meeting {
+            if item.isProtectedFromRollingEviction {
                 kept.append(item)
             } else {
                 dictationSeen += 1
@@ -591,10 +784,16 @@ final class HistoryStore {
         persist()
     }
 
-    func updateAudioFilename(id: UUID, filename: String?) {
-        guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
+    @discardableResult
+    func updateAudioFilename(id: UUID, filename: String?) -> Bool {
+        guard let idx = records.firstIndex(where: { $0.id == id }) else { return false }
+        let snapshot = records
         records[idx].audioFilename = filename
-        persist()
+        guard persist() else {
+            records = snapshot
+            return false
+        }
+        return true
     }
 
     func rename(id: UUID, title: String?) {
@@ -604,25 +803,270 @@ final class HistoryStore {
         persist()
     }
 
+    @discardableResult
+    func updateMeetingContext(
+        id: UUID,
+        participants: [String],
+        vocabulary: [String],
+        template: MeetingReportTemplate
+    ) -> Bool {
+        guard let idx = records.firstIndex(where: { $0.id == id }) else { return false }
+        let cleanedParticipants = Self.deduplicatedTerms(participants, maxCount: 50)
+        let cleanedVocab = Self.deduplicatedTerms(vocabulary, maxCount: 100)
+        let nextParticipants = cleanedParticipants.isEmpty ? nil : cleanedParticipants
+        let nextVocab = cleanedVocab.isEmpty ? nil : cleanedVocab
+        let currentTemplate = records[idx].reportTemplate ?? .auto
+        // No-op close must NOT bump sourceRevision (avoids aborting an in-flight report unnecessarily).
+        if records[idx].participants == nextParticipants
+            && records[idx].meetingVocabulary == nextVocab
+            && currentTemplate == template {
+            return true
+        }
+        let snapshot = records
+        records[idx].participants = nextParticipants
+        records[idx].meetingVocabulary = nextVocab
+        records[idx].reportTemplate = template
+        records[idx].sourceRevision = records[idx].effectiveSourceRevision + 1
+        guard persist() else {
+            records = snapshot
+            return false
+        }
+        return true
+    }
+
+    @discardableResult
+    func updateDiarization(
+        id: UUID,
+        speakerProfiles: [MeetingSpeakerProfile],
+        segments: [MeetingSegment]?
+    ) -> Bool {
+        guard let idx = records.firstIndex(where: { $0.id == id }) else { return false }
+        let snapshot = records
+        // Deduplicate speaker profiles defensively by ID before persistence.
+        var seenIDs = Set<String>()
+        let uniqueProfiles = speakerProfiles.filter { seenIDs.insert($0.id).inserted }
+        records[idx].speakerProfiles = uniqueProfiles.isEmpty ? nil : uniqueProfiles
+        if let segments {
+            records[idx].segments = segments
+        }
+        records[idx].sourceRevision = records[idx].effectiveSourceRevision + 1
+        guard persist() else {
+            records = snapshot
+            return false
+        }
+        return true
+    }
+
+    @discardableResult
+    func assignSpeakerName(recordID: UUID, speakerID: String, name: String?) -> Bool {
+        guard let idx = records.firstIndex(where: { $0.id == recordID }) else { return false }
+        let snapshot = records
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = trimmed.flatMap { $0.isEmpty ? nil : String($0.prefix(80)) }
+
+        var previousNameOnThisSpeaker: String?
+        if var profiles = records[idx].speakerProfiles,
+           let pIdx = profiles.firstIndex(where: { $0.id == speakerID }) {
+            previousNameOnThisSpeaker = profiles[pIdx].displayName
+            profiles[pIdx].displayName = resolvedName
+            records[idx].speakerProfiles = profiles
+        }
+        if var segs = records[idx].segments {
+            for sIdx in segs.indices where segs[sIdx].speakerID == speakerID {
+                segs[sIdx].speakerName = resolvedName
+            }
+            records[idx].segments = segs
+        }
+
+        // Update participants list using the same caps and deduplication rules.
+        var current = records[idx].participants ?? []
+        if let oldName = previousNameOnThisSpeaker,
+           resolvedName?.caseInsensitiveCompare(oldName) != .orderedSame {
+            let stillUsedByOther = (records[idx].speakerProfiles ?? []).contains {
+                $0.id != speakerID && $0.displayName?.caseInsensitiveCompare(oldName) == .orderedSame
+            }
+            if !stillUsedByOther {
+                current.removeAll { $0.caseInsensitiveCompare(oldName) == .orderedSame }
+            }
+        }
+        if let resolvedName {
+            current.append(resolvedName)
+        }
+        let deduped = Self.deduplicatedTerms(current, maxCount: 50)
+        records[idx].participants = deduped.isEmpty ? nil : deduped
+        records[idx].sourceRevision = records[idx].effectiveSourceRevision + 1
+
+        guard persist() else {
+            records = snapshot
+            return false
+        }
+        return true
+    }
+
+    /// Replaces the transcript with a refined re-ASR result transactionally.
+    /// Refuses empty text, keeps a recoverable backup of the previous version, invalidates stale translation & report,
+    /// and rolls back in-memory state if persistence fails.
+    @discardableResult
+    func updateRefinedTranscript(
+        id: UUID,
+        text: String,
+        segments: [MeetingSegment],
+        languageCode: String,
+        processingSeconds: Double
+    ) -> Bool {
+        let cleanedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanedText.isEmpty,
+              let idx = records.firstIndex(where: { $0.id == id }) else {
+            return false
+        }
+        let snapshot = records
+        let priorText = records[idx].text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !priorText.isEmpty {
+            records[idx].previousTranscriptText = records[idx].text
+            records[idx].previousSegments = records[idx].segments
+            records[idx].previousLanguageCode = records[idx].languageCode
+            records[idx].previousSpeakerProfiles = records[idx].speakerProfiles
+        }
+        records[idx].text = cleanedText
+        records[idx].segments = segments.isEmpty ? nil : segments
+        records[idx].languageCode = languageCode
+        records[idx].processingSeconds = processingSeconds
+        records[idx].engineUsed = SpeechEngineChoice.tinyASR.rawValue
+        // Invalidate derived translation & stale report tied to the previous transcript.
+        records[idx].translatedText = nil
+        records[idx].targetLanguageCode = nil
+        records[idx].meetingReport = nil
+        records[idx].reportStatus = MeetingReportStatus.none
+        records[idx].reportCoverage = nil
+        records[idx].reportError = nil
+        records[idx].sourceRevision = records[idx].effectiveSourceRevision + 1
+
+        guard persist() else {
+            records = snapshot
+            return false
+        }
+        return true
+    }
+
+    /// Restores the transcript, segments, language, and speaker profiles saved prior to refined re-transcription.
+    @discardableResult
+    func restorePreviousTranscript(id: UUID) -> Bool {
+        guard let idx = records.firstIndex(where: { $0.id == id }),
+              let backupText = records[idx].previousTranscriptText,
+              !backupText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        let snapshot = records
+        let currentText = records[idx].text
+        let currentSegments = records[idx].segments
+        let currentLang = records[idx].languageCode
+        let currentProfiles = records[idx].speakerProfiles
+
+        records[idx].text = backupText
+        records[idx].segments = records[idx].previousSegments
+        if let prevLang = records[idx].previousLanguageCode, !prevLang.isEmpty {
+            records[idx].languageCode = prevLang
+        }
+        records[idx].speakerProfiles = records[idx].previousSpeakerProfiles
+
+        records[idx].previousTranscriptText = currentText
+        records[idx].previousSegments = currentSegments
+        records[idx].previousLanguageCode = currentLang
+        records[idx].previousSpeakerProfiles = currentProfiles
+
+        records[idx].translatedText = nil
+        records[idx].targetLanguageCode = nil
+        records[idx].meetingReport = nil
+        records[idx].reportStatus = MeetingReportStatus.none
+        records[idx].reportCoverage = nil
+        records[idx].reportError = nil
+        records[idx].sourceRevision = records[idx].effectiveSourceRevision + 1
+        guard persist() else {
+            records = snapshot
+            return false
+        }
+        return true
+    }
+
+    /// Resets `.generating` status safely if an in-flight report was invalidated by a concurrent source edit.
+    func reconcileStaleGeneratingStatus(id: UUID) {
+        guard let idx = records.firstIndex(where: { $0.id == id }),
+              records[idx].reportStatus == .generating else { return }
+        let snapshot = records
+        if records[idx].meetingReport != nil {
+            records[idx].reportStatus = records[idx].reportCoverage?.isPartial == true ? .partial : .ready
+        } else {
+            records[idx].reportStatus = MeetingReportStatus.none
+        }
+        if !persist() {
+            records = snapshot
+        }
+    }
+
+    private static func deduplicatedTerms(_ raw: [String], maxCount: Int) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for item in raw {
+            let trimmed = String(item.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+            guard !trimmed.isEmpty else { continue }
+            let key = trimmed.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            if seen.insert(key).inserted {
+                out.append(trimmed)
+                if out.count >= maxCount { break }
+            }
+        }
+        return out
+    }
+
+    @discardableResult
     func updateMeetingReport(
         id: UUID,
         report: MeetingReport?,
         status: MeetingReportStatus,
         error: String? = nil,
-        coverage: MeetingReportCoverage? = nil
-    ) {
-        guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
+        coverage: MeetingReportCoverage? = nil,
+        expectedSourceRevision: Int? = nil
+    ) -> Bool {
+        guard let idx = records.firstIndex(where: { $0.id == id }) else { return false }
+        if let expectedSourceRevision, records[idx].effectiveSourceRevision != expectedSourceRevision {
+            return false
+        }
+        let snapshot = records
         if var newReport = report {
-            // Preserve previously completed action checkboxes across report regenerations.
+            // Preserve previously completed action checkboxes across report regenerations:
+            // 1) Exact match on (task, owner, dueDate, occurrence) so same task at two different deadlines never cross-pollinates.
+            // 2) Fallback match on (task, owner) ONLY when that (task, owner) pair is unique in both old and new lists.
             if let oldActions = records[idx].meetingReport?.actions, !oldActions.isEmpty {
-                let completedKeys = Set(
-                    oldActions.filter(\.isCompleted).map {
-                        "\($0.task.lowercased())|\(($0.owner ?? "").lowercased())"
+                var oldExactCounts: [String: Int] = [:]
+                var completedExact = Set<String>()
+                var oldPairTotals: [String: Int] = [:]
+                var completedUniquePairs = Set<String>()
+                for old in oldActions {
+                    let pairKey = "\(old.task.lowercased())|\((old.owner ?? "").lowercased())"
+                    oldPairTotals[pairKey, default: 0] += 1
+                    let exactBase = "\(pairKey)|\((old.dueDate ?? "").lowercased())"
+                    let occ = oldExactCounts[exactBase, default: 0]
+                    oldExactCounts[exactBase] = occ + 1
+                    if old.isCompleted {
+                        completedExact.insert("\(exactBase)#\(occ)")
+                        completedUniquePairs.insert(pairKey)
                     }
-                )
+                }
+                var newPairTotals: [String: Int] = [:]
+                for act in newReport.actions {
+                    let pairKey = "\(act.task.lowercased())|\((act.owner ?? "").lowercased())"
+                    newPairTotals[pairKey, default: 0] += 1
+                }
+                var newExactCounts: [String: Int] = [:]
                 for aIdx in newReport.actions.indices {
-                    let key = "\(newReport.actions[aIdx].task.lowercased())|\((newReport.actions[aIdx].owner ?? "").lowercased())"
-                    if completedKeys.contains(key) {
+                    let act = newReport.actions[aIdx]
+                    let pairKey = "\(act.task.lowercased())|\((act.owner ?? "").lowercased())"
+                    let exactBase = "\(pairKey)|\((act.dueDate ?? "").lowercased())"
+                    let occ = newExactCounts[exactBase, default: 0]
+                    newExactCounts[exactBase] = occ + 1
+                    if completedExact.contains("\(exactBase)#\(occ)") {
+                        newReport.actions[aIdx].isCompleted = true
+                    } else if oldPairTotals[pairKey] == 1 && newPairTotals[pairKey] == 1 && completedUniquePairs.contains(pairKey) {
                         newReport.actions[aIdx].isCompleted = true
                     }
                 }
@@ -633,10 +1077,14 @@ final class HistoryStore {
         records[idx].reportError = error
         if let coverage {
             records[idx].reportCoverage = coverage
-        } else if status == .generating {
+        } else if status == .generating && records[idx].meetingReport == nil {
             records[idx].reportCoverage = nil
         }
-        persist()
+        guard persist() else {
+            records = snapshot
+            return false
+        }
+        return true
     }
 
     func toggleMeetingAction(recordID: UUID, actionID: UUID) {

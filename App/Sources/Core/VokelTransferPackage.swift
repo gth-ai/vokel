@@ -87,6 +87,10 @@ struct VokelTransferredRecord: Codable, Equatable, Sendable {
     let meetingReport: MeetingReport?
     let reportStatus: MeetingReportStatus?
     let reportCoverage: MeetingReportCoverage?
+    let participants: [String]?
+    let meetingVocabulary: [String]?
+    let speakerProfiles: [MeetingSpeakerProfile]?
+    let reportTemplate: MeetingReportTemplate?
 
     init(from record: DictationRecord) {
         self.sourceRecordID = record.id
@@ -110,6 +114,10 @@ struct VokelTransferredRecord: Codable, Equatable, Sendable {
             self.reportStatus = MeetingReportStatus.none
         }
         self.reportCoverage = record.meetingReport != nil ? record.reportCoverage : nil
+        self.participants = record.participants
+        self.meetingVocabulary = record.meetingVocabulary
+        self.speakerProfiles = record.speakerProfiles
+        self.reportTemplate = record.reportTemplate
     }
 }
 
@@ -450,7 +458,9 @@ enum VokelTransferService {
             guard report.executiveSummary.count <= maxTextCharacters,
                   report.keyPoints.count <= maxReportListItems,
                   report.decisions.count <= maxReportListItems,
-                  report.actions.count <= maxReportListItems else {
+                  report.actions.count <= maxReportListItems,
+                  (report.recommendations?.count ?? 0) <= maxReportListItems,
+                  (report.participantsSummary?.count ?? 0) <= 50 else {
                 throw VokelTransferError.manifestTooLarge
             }
         }
@@ -482,7 +492,24 @@ enum VokelTransferService {
                 let text = seg.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { continue }
                 let lang = seg.languageCode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                out.append(MeetingSegment(timestamp: seg.timestamp, text: text, languageCode: (lang?.isEmpty == true) ? nil : lang))
+                let endTS: TimeInterval? = try {
+                    guard let e = seg.endTimestamp else { return nil }
+                    guard e.isFinite, e >= 0, e <= maxTimestampSeconds else {
+                        throw VokelTransferError.corruptStructure
+                    }
+                    return max(seg.timestamp, e)
+                }()
+                let speakerID = seg.speakerID?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let speakerName = seg.speakerName?.trimmingCharacters(in: .whitespacesAndNewlines)
+                out.append(MeetingSegment(
+                    timestamp: seg.timestamp,
+                    endTimestamp: endTS,
+                    text: text,
+                    languageCode: lang.flatMap { $0.isEmpty ? nil : $0 },
+                    kind: seg.kind,
+                    speakerID: speakerID.flatMap { $0.isEmpty ? nil : String($0.prefix(32)) },
+                    speakerName: speakerName.flatMap { $0.isEmpty ? nil : String($0.prefix(80)) }
+                ))
             }
             return out.isEmpty ? nil : out
         }()
@@ -602,10 +629,156 @@ enum VokelTransferService {
         }()
 
         let finalDuration = min(probedDuration ?? src.audioDurationSeconds, maxTimestampSeconds)
-        let finalReport = src.meetingReport
+        let cleaned = src.meetingReport.map { rawReport -> MeetingReport in
+            let safeSummary = String(rawReport.executiveSummary.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxTextCharacters))
+            let safePoints = rawReport.keyPoints.prefix(maxReportListItems)
+                .map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2_000)) }
+                .filter { !$0.isEmpty }
+            let safeDecisions = rawReport.decisions.prefix(maxReportListItems)
+                .map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2_000)) }
+                .filter { !$0.isEmpty }
+            let safeRecommendations: [String]? = rawReport.recommendations.flatMap { recs in
+                let items = recs.prefix(maxReportListItems)
+                    .map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2_000)) }
+                    .filter { !$0.isEmpty }
+                return items.isEmpty ? nil : items
+            }
+            var seenActionIDs = Set<UUID>()
+            let safeActions = rawReport.actions.prefix(maxReportListItems).compactMap { act -> MeetingAction? in
+                let task = String(act.task.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_000))
+                guard !task.isEmpty else { return nil }
+                let owner = act.owner.flatMap { s -> String? in
+                    let t = String(s.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+                    return t.isEmpty ? nil : t
+                }
+                let due = act.dueDate.flatMap { s -> String? in
+                    let t = String(s.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+                    return t.isEmpty ? nil : t
+                }
+                let quote = act.evidenceQuote.flatMap { s -> String? in
+                    let t = String(s.trimmingCharacters(in: .whitespacesAndNewlines).prefix(500))
+                    return t.isEmpty ? nil : t
+                }
+                let ts: TimeInterval? = act.timestamp.flatMap { v in
+                    (v.isFinite && v >= 0 && v <= maxTimestampSeconds) ? v : nil
+                }
+                let uniqueID = seenActionIDs.insert(act.id).inserted ? act.id : UUID()
+                return MeetingAction(
+                    id: uniqueID,
+                    task: task,
+                    owner: owner,
+                    dueDate: due,
+                    isCompleted: act.isCompleted,
+                    evidenceQuote: quote,
+                    timestamp: ts
+                )
+            }
+            let safeParticipantsSummary: [ParticipantSummary]? = rawReport.participantsSummary.flatMap { list in
+                let items = list.prefix(50).compactMap { p -> ParticipantSummary? in
+                    let name = String(p.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+                    guard !name.isEmpty else { return nil }
+                    let summary = String(p.summary.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4_000))
+                    let ach = p.achievements.prefix(50).map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_000)) }.filter { !$0.isEmpty }
+                    let obj = p.objectives.prefix(50).map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_000)) }.filter { !$0.isEmpty }
+                    let com = p.commitments.prefix(50).map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_000)) }.filter { !$0.isEmpty }
+                    return ParticipantSummary(
+                        id: p.id,
+                        name: name,
+                        isConfirmed: p.isConfirmed,
+                        summary: summary,
+                        achievements: ach,
+                        objectives: obj,
+                        commitments: com
+                    )
+                }
+                return items.isEmpty ? nil : items
+            }
+            let safeDiag = rawReport.diagnostics.map { d in
+                MeetingReportDiagnostics(
+                    extractedBlocks: max(0, d.extractedBlocks),
+                    skippedBlocks: max(0, d.skippedBlocks),
+                    extractedFacts: max(0, d.extractedFacts),
+                    retainedFacts: max(0, d.retainedFacts),
+                    detectedSpeakers: max(0, d.detectedSpeakers),
+                    usedDiarization: d.usedDiarization,
+                    deterministicFallbacks: max(0, d.deterministicFallbacks)
+                )
+            }
+            return MeetingReport(
+                executiveSummary: safeSummary,
+                keyPoints: safePoints,
+                decisions: safeDecisions,
+                actions: safeActions,
+                generatedAt: rawReport.generatedAt,
+                participantsSummary: safeParticipantsSummary,
+                recommendations: safeRecommendations,
+                templateUsed: rawReport.templateUsed,
+                diagnostics: safeDiag
+            )
+        }
+        let finalReport = cleaned
         let finalReportStatus: MeetingReportStatus = {
             guard finalReport != nil else { return MeetingReportStatus.none }
             return (src.reportStatus == .partial || src.reportCoverage?.isPartial == true) ? .partial : .ready
+        }()
+
+        let sanitizedParticipants: [String]? = {
+            guard let list = src.participants, !list.isEmpty else { return nil }
+            var seen = Set<String>()
+            var cleaned: [String] = []
+            for raw in list {
+                let item = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+                guard !item.isEmpty else { continue }
+                let key = item.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+                if seen.insert(key).inserted {
+                    cleaned.append(item)
+                    if cleaned.count >= 50 { break }
+                }
+            }
+            return cleaned.isEmpty ? nil : cleaned
+        }()
+
+        let sanitizedMeetingVocab: [String]? = {
+            guard let list = src.meetingVocabulary, !list.isEmpty else { return nil }
+            var seen = Set<String>()
+            var cleaned: [String] = []
+            for raw in list {
+                let item = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+                guard !item.isEmpty else { continue }
+                let key = item.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+                if seen.insert(key).inserted {
+                    cleaned.append(item)
+                    if cleaned.count >= 100 { break }
+                }
+            }
+            return cleaned.isEmpty ? nil : cleaned
+        }()
+
+        let sanitizedSpeakerProfiles: [MeetingSpeakerProfile]? = {
+            guard let list = src.speakerProfiles, !list.isEmpty else { return nil }
+            var seenIDs = Set<String>()
+            var cleaned: [MeetingSpeakerProfile] = []
+            for profile in list {
+                let pid = String(profile.id.trimmingCharacters(in: .whitespacesAndNewlines).prefix(32))
+                guard !pid.isEmpty,
+                      seenIDs.insert(pid).inserted,
+                      profile.speakingSeconds.isFinite, profile.speakingSeconds >= 0,
+                      profile.sampleStartSeconds.isFinite, profile.sampleStartSeconds >= 0,
+                      profile.sampleEndSeconds.isFinite, profile.sampleEndSeconds >= 0 else { continue }
+                let name = profile.displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let safeStart = min(profile.sampleStartSeconds, maxTimestampSeconds)
+                let safeEnd = min(max(safeStart, profile.sampleEndSeconds), safeStart + 5.0, maxTimestampSeconds)
+                cleaned.append(MeetingSpeakerProfile(
+                    id: pid,
+                    displayName: name.flatMap { $0.isEmpty ? nil : String($0.prefix(80)) },
+                    speakingSeconds: min(profile.speakingSeconds, maxTimestampSeconds),
+                    sampleStartSeconds: safeStart,
+                    sampleEndSeconds: safeEnd,
+                    turnCount: max(0, profile.turnCount)
+                ))
+                if cleaned.count >= 50 { break }
+            }
+            return cleaned.isEmpty ? nil : cleaned
         }()
 
         return DictationRecord(
@@ -626,7 +799,11 @@ enum VokelTransferService {
             meetingReport: finalReport,
             reportStatus: finalReportStatus,
             reportError: nil,
-            reportCoverage: finalReport != nil ? src.reportCoverage : nil
+            reportCoverage: finalReport != nil ? src.reportCoverage : nil,
+            participants: sanitizedParticipants,
+            meetingVocabulary: sanitizedMeetingVocab,
+            speakerProfiles: sanitizedSpeakerProfiles,
+            reportTemplate: src.reportTemplate
         )
     }
 
@@ -752,8 +929,10 @@ enum VokelTransferService {
                 "language", "sprache", "idioma", "langue", "lingua"
             ]
             let metaMatches = lines.prefix(12).filter { line in
-                guard line.hasPrefix("- **"), let closeRange = line.range(of: "**:") else { return false }
-                let label = String(line[line.index(line.startIndex, offsetBy: 4)..<closeRange.lowerBound])
+                guard line.hasPrefix("- **") else { return false }
+                let afterPrefix = line.index(line.startIndex, offsetBy: 4)
+                guard let closeRange = line.range(of: "**:", range: afterPrefix..<line.endIndex) else { return false }
+                let label = String(line[afterPrefix..<closeRange.lowerBound])
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                     .lowercased()
                 return metadataLabels.contains(label)
@@ -833,9 +1012,10 @@ enum VokelTransferService {
     }
 
     private static func extractTimestampedSegments(from text: String) throws -> [MeetingSegment]? {
-        // Matches: optional "**", "[", HH:MM:SS or MM:SS, optional " · XX", "]", optional "**", optional ":", whitespace, text.
-        let pattern = #"^\s*(?:\*\*)?\[(\d{1,2}:\d{2}(?::\d{2})?)(?:\s*[·•\-]\s*([A-Za-z]{2,3}))?\](?:\*\*)?\s*:?\s*(.+)$"#
+        // Matches: optional "**", "[", HH:MM:SS or MM:SS, optional metadata (" · Speaker", " · FR", " · Speaker · FR"), "]", optional "**", optional ":", whitespace, text.
+        let pattern = #"^\s*(?:\*\*)?\[(\d{1,2}:\d{2}(?::\d{2})?)([^\]]*)\](?:\*\*)?\s*:?\s*(.+)$"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let knownLangCodes = Set(DictationLanguage.concreteLanguages.map(\.rawValue))
 
         let lines = text.components(separatedBy: "\n")
         var preambleLines: [String] = []
@@ -848,17 +1028,31 @@ enum VokelTransferService {
             let nsRange = NSRange(line.startIndex..<line.endIndex, in: line)
             if let match = regex.firstMatch(in: line, range: nsRange),
                let clockRange = Range(match.range(at: 1), in: line),
+               let metaRange = Range(match.range(at: 2), in: line),
                let bodyRange = Range(match.range(at: 3), in: line),
                let ts = parseClockTimestamp(String(line[clockRange])) {
-                let langCode: String? = {
-                    guard match.range(at: 2).location != NSNotFound,
-                          let langRange = Range(match.range(at: 2), in: line) else { return nil }
-                    return String(line[langRange]).lowercased()
-                }()
+                let rawMeta = String(line[metaRange]).trimmingCharacters(in: .whitespaces)
+                var langCode: String? = nil
+                var speakerName: String? = nil
+                if !rawMeta.isEmpty {
+                    let metaParts = rawMeta
+                        .components(separatedBy: CharacterSet(charactersIn: "·•|"))
+                        .map { $0.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "-"))) }
+                        .filter { !$0.isEmpty }
+                    if var remaining = metaParts.isEmpty ? nil : metaParts {
+                        if let last = remaining.last, knownLangCodes.contains(last.lowercased()) {
+                            langCode = last.lowercased()
+                            remaining.removeLast()
+                        }
+                        if !remaining.isEmpty {
+                            let joinedSpeaker = remaining.joined(separator: " · ")
+                            speakerName = String(joinedSpeaker.prefix(80))
+                        }
+                    }
+                }
                 let segText = String(line[bodyRange]).trimmingCharacters(in: .whitespaces)
                 if !segText.isEmpty {
                     if !preambleLines.isEmpty && segments.isEmpty {
-                        // Preserve any preamble text preceding the first timestamp instead of dropping it.
                         segments.append(MeetingSegment(timestamp: 0, text: preambleLines.joined(separator: "\n"), languageCode: nil))
                         preambleLines.removeAll()
                     }
@@ -866,7 +1060,12 @@ enum VokelTransferService {
                     if segments.count >= maxSegmentsCount {
                         throw VokelTransferError.manifestTooLarge
                     }
-                    segments.append(MeetingSegment(timestamp: ts, text: segText, languageCode: langCode))
+                    segments.append(MeetingSegment(
+                        timestamp: ts,
+                        text: segText,
+                        languageCode: langCode,
+                        speakerName: speakerName
+                    ))
                 }
             } else if segments.isEmpty {
                 preambleLines.append(line)
@@ -875,7 +1074,6 @@ enum VokelTransferService {
             }
         }
 
-        // Treat as segmented transcript when >= 2 timestamped entries exist, OR 1 standalone timestamped line.
         if timestampedMatchCount >= 2 || (timestampedMatchCount == 1 && segments.count == 1) {
             return segments
         }
